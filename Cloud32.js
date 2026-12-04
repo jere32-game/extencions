@@ -1,7 +1,7 @@
-// Cloud32 TurboWarp Extension v8.2 (Modo "Soy un tonto" mejorado)
+// Cloud32 TurboWarp Extension v8.4 (Sub-salas combinadas en "Soy un tonto")
 // - Salas por prefijo: en la sala "sala32" la variable X viaja como "sala32:X" (el servidor no sabe de salas)
 // - Reconexión automática con backoff, heartbeat y detección de conexión zombi
-// - Apartado "Soy un tonto": Auto-clonación, etiquetas con nombre sobre clones, Player 1/2/3 automático y colisiones
+// - Apartado "Soy un tonto": Sub-sala combinada (ej: sala1 + mundo1 = sala1mundo1), auto-clon, etiquetas, Player 1/2/3 y delay
 (function(Scratch) {
   'use strict';
 
@@ -19,6 +19,7 @@
   const RECONNECT_BASE_MS  = 500;
   const RECONNECT_MAX_MS   = 10000;
   const MAX_BUFFERED       = 512 * 1024;
+  const MAX_HISTORY_PER_USER = 120;
 
   // ─── Salas ───
   const ROOM_SEP = ':';
@@ -47,7 +48,7 @@
       this._lastRx = 0;
       this._waiters = [];
 
-      // Jugador / sala
+      // Jugador / sala normal
       this._username = '';
       this._room = '';
 
@@ -72,14 +73,20 @@
       this._lastChatUser = '';
 
       // ─── Estado del modo "Soy un tonto" ───
-      this._autoCloneSpriteId = null;     // ID del sprite maestro a clonar
-      this._remoteClones = new Map();     // username -> RenderedTarget (clon en VM)
-      this._cloneOwnerMap = new WeakMap();// RenderedTarget -> username
+      this._noobSubRoom = '';              // Sub-sala tonta (se combina con this._room -> ej: "sala1" + "mundo1" = "sala1mundo1")
+      this._autoCloneSpriteId = null;      // ID del sprite maestro a clonar
+      this._remoteClones = new Map();      // username -> RenderedTarget (clon en VM)
+      this._cloneOwnerMap = new WeakMap(); // RenderedTarget -> username
       this._lastAutoSync = 0;
-      this._showCloneLabels = true;       // Muestra "Player X" encima de cada clon por defecto
-      this._showChatBubbles = true;       // Muestra los mensajes del chat encima del clon
-      this._chatBubbleUntil = new Map();  // username -> timestamp hasta cuándo mostrar chat
-      this._chatBubbleText  = new Map();  // username -> texto del chat actual
+      this._showCloneLabels = true;        // Muestra "Player X" encima de cada clon por defecto
+      this._showChatBubbles = true;        // Muestra los mensajes del chat encima del clon
+      this._chatBubbleUntil = new Map();   // username -> timestamp hasta cuándo mostrar chat
+      this._chatBubbleText  = new Map();   // username -> texto del chat actual
+
+      // Delay / Historial (0 = desactivado, no hace nada)
+      this._cloneDelayMs = 0;
+      this._stateHistory = new Map();      // username -> Array<{ t, x, y, d, c, s }>
+      this._lastSeenRawState = new Map();  // username -> firma del último estado crudo recibido
 
       // Bucle principal de red + sincronización de clones (60 FPS)
       setInterval(() => {
@@ -96,7 +103,7 @@
     getInfo() {
       return {
         id: EXT_ID,
-        name: 'Cloud32 2.3',
+        name: 'Cloud32 2.6',
         color1: '#2fff00',
         color2: '#22cc00',
         color3: '#119900',
@@ -149,6 +156,22 @@
             arguments: { ROOM: { type: Scratch.ArgumentType.STRING, defaultValue: 'mundo1' } }
           },
           {
+            opcode: 'noobJoinSubRoom',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'entrar a sub-sala tonta [ROOM]',
+            arguments: { ROOM: { type: Scratch.ArgumentType.STRING, defaultValue: 'mundo1' } }
+          },
+          {
+            opcode: 'noobLeaveSubRoom',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'salir de sub-sala tonta'
+          },
+          {
+            opcode: 'noobGetCombinedRoom',
+            blockType: Scratch.BlockType.REPORTER,
+            text: 'mi sala combinada tonta'
+          },
+          {
             opcode: 'noobSetAutoPlayerName',
             blockType: Scratch.BlockType.COMMAND,
             text: 'ponerme como Player automático (Player 1, 2, 3...)'
@@ -165,6 +188,12 @@
             text: 'mi número de Player'
           },
           {
+            opcode: 'noobColorByPlayer',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'colorear según mi Player (paso [STEP])',
+            arguments: { STEP: { type: Scratch.ArgumentType.NUMBER, defaultValue: 45 } }
+          },
+          {
             opcode: 'noobEnableAutoClone',
             blockType: Scratch.BlockType.COMMAND,
             text: 'activar auto-clon en este sprite'
@@ -173,6 +202,17 @@
             opcode: 'noobDisableAutoClone',
             blockType: Scratch.BlockType.COMMAND,
             text: 'apagar auto-clon y borrar clones'
+          },
+          {
+            opcode: 'noobSetCloneDelay',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'poner delay de clones en [MS] ms (0 = nada)',
+            arguments: { MS: { type: Scratch.ArgumentType.NUMBER, defaultValue: 0 } }
+          },
+          {
+            opcode: 'noobGetCloneDelay',
+            blockType: Scratch.BlockType.REPORTER,
+            text: 'delay de clones (ms)'
           },
           {
             opcode: 'noobToggleCloneLabels',
@@ -247,31 +287,73 @@
 
     // ═══════════════════════ MODO: SOY UN TONTO ═══════════════════════
 
-    // Conecta a la sala y te asigna automáticamente "Player 1", "Player 2", etc. según los que ya estén dentro
+    // Devuelve la sala combinada para "Soy un tonto":
+    // Si sala normal es "sala1" y sub-sala tonta es "mundo1" -> "sala1mundo1"
+    _noobFullRoom() {
+      return (this._room || '') + (this._noobSubRoom || '');
+    }
+
+    // Nombre de variable en la nube aislada por la sala combinada (ej: "__ac_sala1mundo1_Player 1")
+    _noobStateVarName(username) {
+      const fullRoom = this._noobFullRoom();
+      return fullRoom ? `__ac_${fullRoom}_${username}` : `__ac_${username}`;
+    }
+
+    // Jugadores dentro de la sala normal que además están en mi misma sub-sala tonta (o tienen estado ahí)
+    _noobActiveOthers() {
+      if (!this._connected) return [];
+      const others = this._users.filter(u => u && u !== this._username);
+      if (!this._noobSubRoom) return others;
+      // Si hay sub-sala tonta activa (ej: "mundo1"), solo incluir jugadores de la sala normal
+      // que también hayan entrado a esa sub-sala combinada (tienen variable __ac_<sala1mundo1>_<user>)
+      return others.filter(u => {
+        const raw = this.getVar({ NAME: this._noobStateVarName(u) });
+        return Boolean(raw);
+      });
+    }
+
+    noobJoinSubRoom({ ROOM }) {
+      const clean = this._clean(ROOM).slice(0, 24);
+      if (clean === this._noobSubRoom) return;
+      this._noobSubRoom = clean;
+      this._clearAllRemoteClones();
+      this._stateHistory.clear();
+      this._lastSeenRawState.clear();
+    }
+
+    noobLeaveSubRoom() {
+      this.noobJoinSubRoom({ ROOM: '' });
+    }
+
+    noobGetCombinedRoom() {
+      return this._noobFullRoom();
+    }
+
+    // Mantiene la sala normal (ej: "sala1") y entra a la sub-sala tonta (ej: "mundo1" -> "sala1mundo1")
     async noobQuickPlay({ ROOM }) {
-      this.joinRoom({ ROOM });
+      this.noobJoinSubRoom({ ROOM });
       await this.connect({ SERVER: WS_BASE + '/' });
-      // Esperar brevemente la lista de usuarios (ulist) para no repetir número de Player
       await new Promise(r => setTimeout(r, 350));
       this.noobSetAutoPlayerName();
     }
 
-    // Busca el primer "Player N" que no esté ocupado en la sala y te lo asigna
     noobSetAutoPlayerName() {
       let n = 1;
-      while (this._users.includes('Player ' + n) && ('Player ' + n) !== this._username) {
+      // Revisa nombres ocupados en la sala normal y en la sub-sala combinada
+      while (
+        (this._users.includes('Player ' + n) || Boolean(this.getVar({ NAME: this._noobStateVarName('Player ' + n) }))) &&
+        ('Player ' + n) !== this._username
+      ) {
         n++;
       }
       this.setUsername({ NAME: 'Player ' + n });
     }
 
-    // Te pone manualmente como "Player 1", "Player 2", etc.
     noobSetPlayerNumber({ NUM }) {
       const n = Math.max(1, Math.floor(Number(NUM) || 1));
       this.setUsername({ NAME: 'Player ' + n });
     }
 
-    // Devuelve tu número de Player (ej: si eres "Player 2" devuelve 2; si tienes otro nombre devuelve tu posición en la sala)
     noobMyPlayerNumber() {
       const match = /^Player\s*(\d+)$/i.exec(this._username);
       if (match) return Number(match[1]);
@@ -279,7 +361,17 @@
       return idx !== -1 ? idx + 1 : 1;
     }
 
-    // Activa la auto-clonación en el sprite actual
+    noobColorByPlayer({ STEP }, util) {
+      const target = util?.target;
+      if (!target || target.isStage) return;
+      const num = this.noobMyPlayerNumber();
+      const step = Number(STEP) || 0;
+      const hue = ((num - 1) * step) % 200;
+      try {
+        target.setEffect('color', hue);
+      } catch (_) {}
+    }
+
     noobEnableAutoClone(args, util) {
       const target = util?.target;
       if (!target || target.isStage) return;
@@ -287,13 +379,30 @@
       this._autoCloneSpriteId = original.id;
     }
 
-    // Apaga el auto-clon y limpia los clones
     noobDisableAutoClone() {
       this._autoCloneSpriteId = null;
       this._clearAllRemoteClones();
+      this._stateHistory.clear();
+      this._lastSeenRawState.clear();
     }
 
-    // Activa o desactiva la etiqueta flotante encima de los clones
+    // Configura el delay en milisegundos. Si es <= 0, no hace nada (sin buffer de retraso).
+    noobSetCloneDelay({ MS }) {
+      const val = Number(MS);
+      const next = Number.isFinite(val) && val > 0 ? Math.min(10000, val) : 0;
+      if (next === 0) {
+        this._cloneDelayMs = 0;
+        this._stateHistory.clear();
+        this._lastSeenRawState.clear();
+        return;
+      }
+      this._cloneDelayMs = next;
+    }
+
+    noobGetCloneDelay() {
+      return this._cloneDelayMs;
+    }
+
     noobToggleCloneLabels({ STATE }) {
       this._showCloneLabels = String(STATE).toLowerCase() === 'activado';
       if (!this._showCloneLabels) {
@@ -303,19 +412,16 @@
       }
     }
 
-    // Activa o desactiva mostrar el chat en bocadillo sobre el clon que habló
     noobToggleChatBubbles({ STATE }) {
       this._showChatBubbles = String(STATE).toLowerCase() === 'activado';
     }
 
-    // Coloca a cada Player en una coordenada X distinta para que no nazcan pegados
     noobSpawnByPlayer({ DIST }, util) {
       const target = util?.target;
       if (!target || target.isStage) return;
       if (this._cloneOwnerMap.has(target)) return;
       const num = this.noobMyPlayerNumber();
       const step = Number(DIST) || 60;
-      // Player 1 en -90, Player 2 en -30, Player 3 en +30, etc.
       const x = ((num - 1) * step) - step;
       target.setXY(x, 0);
     }
@@ -331,12 +437,10 @@
       return this._cloneOwnerMap.get(target) || this._username || '';
     }
 
-    // Detecta si el sprite actual está tocando a algún clon de otro jugador
     noobTouchingOtherPlayer(args, util) {
       return this.noobTouchedPlayerName(args, util) !== '';
     }
 
-    // Devuelve el nombre del jugador cuyo clon estás tocando (o vacío si no tocas a nadie)
     noobTouchedPlayerName(args, util) {
       const target = util?.target;
       if (!target || target.isStage) return '';
@@ -344,7 +448,6 @@
         if (clone === target) continue;
         try {
           if (target.isTouchingObject(clone.sprite.name)) {
-            // Verificar distancia precisa entre este target y el clon específico
             const dx = target.x - clone.x;
             const dy = target.y - clone.y;
             const hitRadius = Math.max(20, (target.size + clone.size) * 0.25);
@@ -377,7 +480,6 @@
       }
     }
 
-    // Helper para dibujar el bocadillo de texto nativo de Scratch ("decir") encima de un clon
     _setTargetBubble(target, text) {
       const vm = Scratch.vm;
       if (!vm || !vm.runtime || !target) return;
@@ -388,9 +490,10 @@
       } catch (_) {}
     }
 
-    _getRemoteState(username) {
+    // Lee el estado crudo actual de un jugador desde la variable de la sala combinada (ej: __ac_sala1mundo1_Player 1)
+    _parseRawState(username) {
       if (!username) return null;
-      const raw = this.getVar({ NAME: '__ac_' + username });
+      const raw = this.getVar({ NAME: this._noobStateVarName(username) });
       if (!raw) return null;
       try {
         const d = JSON.parse(raw);
@@ -404,6 +507,61 @@
       } catch (_) {
         return null;
       }
+    }
+
+    _getRemoteState(username, now = performance.now()) {
+      const latest = this._parseRawState(username);
+      if (!latest) return null;
+
+      if (this._cloneDelayMs <= 0) {
+        return latest;
+      }
+
+      let list = this._stateHistory.get(username);
+      if (!list) {
+        list = [];
+        this._stateHistory.set(username, list);
+      }
+
+      const sig = `${latest.x}|${latest.y}|${latest.dir}|${latest.costume}|${latest.size}`;
+      const prevSig = this._lastSeenRawState.get(username);
+      if (sig !== prevSig) {
+        this._lastSeenRawState.set(username, sig);
+        list.push({ t: now, ...latest });
+        if (list.length > MAX_HISTORY_PER_USER) {
+          list.splice(0, list.length - MAX_HISTORY_PER_USER);
+        }
+      } else if (list.length === 0) {
+        list.push({ t: now, ...latest });
+      }
+
+      const targetTime = now - this._cloneDelayMs;
+
+      while (list.length > 1 && list[1].t <= targetTime) {
+        list.shift();
+      }
+
+      if (list.length === 1) {
+        return list[0];
+      }
+
+      for (let i = 0; i < list.length - 1; i++) {
+        const a = list[i];
+        const b = list[i + 1];
+        if (targetTime >= a.t && targetTime <= b.t) {
+          const span = Math.max(1, b.t - a.t);
+          const alpha = Math.max(0, Math.min(1, (targetTime - a.t) / span));
+          return {
+            x: a.x + (b.x - a.x) * alpha,
+            y: a.y + (b.y - a.y) * alpha,
+            dir: a.dir,
+            costume: alpha >= 0.5 ? b.costume : a.costume,
+            size: a.size + (b.size - a.size) * alpha
+          };
+        }
+      }
+
+      return targetTime < list[0].t ? list[0] : list[list.length - 1];
     }
 
     _clearAllRemoteClones() {
@@ -430,7 +588,7 @@
 
       const now = performance.now();
 
-      // 1. Enviar mi posición/disfraz a la nube ~20 veces por segundo (cada 50ms)
+      // 1. Enviar mi posición/disfraz a la variable de la sala combinada (ej: __ac_sala1mundo1_Player 1)
       if (this._connected && this._username && (now - this._lastAutoSync >= 50)) {
         this._lastAutoSync = now;
         const payload = JSON.stringify({
@@ -440,13 +598,11 @@
           c: master.currentCostume + 1,
           s: Math.round(master.size)
         });
-        this.setVar({ NAME: '__ac_' + this._username, VALUE: payload });
+        this.setVar({ NAME: this._noobStateVarName(this._username), VALUE: payload });
       }
 
-      // 2. Eliminar clones de jugadores que ya salieron de la sala
-      const activeOthers = this._connected
-        ? this._users.filter(u => u && u !== this._username)
-        : [];
+      // 2. Eliminar clones de jugadores que ya salieron de la sala normal o de esta sub-sala tonta
+      const activeOthers = this._noobActiveOthers();
 
       for (const [user, cloneTarget] of this._remoteClones.entries()) {
         if (!activeOthers.includes(user) || !vm.runtime.getTargetById(cloneTarget.id)) {
@@ -455,12 +611,15 @@
             vm.runtime.disposeTarget(cloneTarget);
           } catch (_) {}
           this._remoteClones.delete(user);
+          this._stateHistory.delete(user);
+          this._lastSeenRawState.delete(user);
         }
       }
 
-      // 3. Crear o actualizar clones para cada jugador conectado en la sala
+      // 3. Crear o actualizar clones para cada jugador en la misma sala combinada
+      const useDelay = this._cloneDelayMs > 0;
       for (const user of activeOthers) {
-        const state = this._getRemoteState(user);
+        const state = this._getRemoteState(user, now);
         if (!state) continue;
 
         let clone = this._remoteClones.get(user);
@@ -479,17 +638,19 @@
           }
         }
 
-        // Interpolación suave
-        const lerpX = clone.x + (state.x - clone.x) * 0.35;
-        const lerpY = clone.y + (state.y - clone.y) * 0.35;
-        clone.setXY(lerpX, lerpY);
+        if (useDelay) {
+          clone.setXY(state.x, state.y);
+        } else {
+          const lerpX = clone.x + (state.x - clone.x) * 0.35;
+          const lerpY = clone.y + (state.y - clone.y) * 0.35;
+          clone.setXY(lerpX, lerpY);
+        }
         clone.setDirection(state.dir);
         clone.setSize(state.size);
         if (clone.currentCostume !== state.costume - 1) {
           clone.setCostume(state.costume - 1);
         }
 
-        // Etiqueta encima del clon (Chat temporal o Nombre del Player)
         const chatExp = this._chatBubbleUntil.get(user) || 0;
         if (this._showChatBubbles && now < chatExp) {
           this._setTargetBubble(clone, this._chatBubbleText.get(user) || '');
@@ -532,6 +693,8 @@
       this._users = [];
       this._outQueue = {};
       this._clearAllRemoteClones();
+      this._stateHistory.clear();
+      this._lastSeenRawState.clear();
       this._flushWaiters();
     }
 
@@ -689,6 +852,8 @@
       this._room = room;
       for (const k of this._pendingEvents) if (k.startsWith('var:')) this._pendingEvents.delete(k);
       this._clearAllRemoteClones();
+      this._stateHistory.clear();
+      this._lastSeenRawState.clear();
       this._refreshUsers(false);
       if (this._connected) this._sendIdentity();
     }
@@ -821,7 +986,6 @@
           if (room !== this._room) break;
           this._lastChatMsg  = String(msg.val ?? '');
           this._lastChatUser = name;
-          // Guardar mensaje para el bocadillo sobre el clon durante 3.5 segundos
           if (name) {
             this._chatBubbleText.set(name, this._lastChatMsg);
             this._chatBubbleUntil.set(name, performance.now() + 3500);
