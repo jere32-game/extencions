@@ -1,7 +1,7 @@
-// Cloud32 TurboWarp Extension v8.4 (Sub-salas combinadas en "Soy un tonto")
-// - Salas por prefijo: en la sala "sala32" la variable X viaja como "sala32:X" (el servidor no sabe de salas)
-// - Reconexión automática con backoff, heartbeat y detección de conexión zombi
-// - Apartado "Soy un tonto": Sub-sala combinada (ej: sala1 + mundo1 = sala1mundo1), auto-clon, etiquetas, Player 1/2/3 y delay
+// Cloud32 TurboWarp Extension v8.6
+// - Permite elegir en qué objeto (sprite) se crean los clones remotos para optimizar rendimiento
+// - Parche de clones: los clones remotos bloquean hats/eventos/teclas y nunca se pegan al jugador local
+// - Delay arreglado: disfraces y direcciones usan muestreo temporal exacto sin saltos ni giros raros
 (function(Scratch) {
   'use strict';
 
@@ -13,13 +13,13 @@
   const WS_BASE = "wss://cloud32.wisp.uno";
 
   // ─── Parámetros de conexión ───
-  const HEARTBEAT_MS       = 15000;
-  const PONG_TIMEOUT_MS    = 10000;
-  const CONNECT_TIMEOUT_MS = 12000;
-  const RECONNECT_BASE_MS  = 500;
-  const RECONNECT_MAX_MS   = 10000;
-  const MAX_BUFFERED       = 512 * 1024;
-  const MAX_HISTORY_PER_USER = 120;
+  const HEARTBEAT_MS         = 15000;
+  const PONG_TIMEOUT_MS      = 10000;
+  const CONNECT_TIMEOUT_MS   = 12000;
+  const RECONNECT_BASE_MS    = 500;
+  const RECONNECT_MAX_MS     = 10000;
+  const MAX_BUFFERED         = 512 * 1024;
+  const MAX_HISTORY_PER_USER = 180;
 
   // ─── Salas ───
   const ROOM_SEP = ':';
@@ -73,20 +73,30 @@
       this._lastChatUser = '';
 
       // ─── Estado del modo "Soy un tonto" ───
-      this._noobSubRoom = '';              // Sub-sala tonta (se combina con this._room -> ej: "sala1" + "mundo1" = "sala1mundo1")
-      this._autoCloneSpriteId = null;      // ID del sprite maestro a clonar
-      this._remoteClones = new Map();      // username -> RenderedTarget (clon en VM)
+      this._noobSubRoom = '';
+      this._autoCloneSourceId = null;    // ID del sprite que envía su posición/disfraz/etc. (jugador local)
+      this._autoCloneTargetId = null;    // ID del sprite donde se fabrican los clones remotos (puede ser otro objeto más ligero)
+      this._remoteClones = new Map();      // username -> RenderedTarget
       this._cloneOwnerMap = new WeakMap(); // RenderedTarget -> username
       this._lastAutoSync = 0;
-      this._showCloneLabels = true;        // Muestra "Player X" encima de cada clon por defecto
-      this._showChatBubbles = true;        // Muestra los mensajes del chat encima del clon
-      this._chatBubbleUntil = new Map();   // username -> timestamp hasta cuándo mostrar chat
-      this._chatBubbleText  = new Map();   // username -> texto del chat actual
+      this._showCloneLabels = true;
+      this._showChatBubbles = true;
+      this._chatBubbleUntil = new Map();
+      this._chatBubbleText  = new Map();
+
+      // Qué sincronizar (los 4: pos, dir, costume, size)
+      this._syncMask = { pos: true, dir: true, costume: true, size: true };
+
+      // Variables de Scratch para cámara y posición del jugador
+      this._camVarX = '';
+      this._camVarY = '';
+      this._playerVarX = '';
+      this._playerVarY = '';
 
       // Delay / Historial (0 = desactivado, no hace nada)
       this._cloneDelayMs = 0;
-      this._stateHistory = new Map();      // username -> Array<{ t, x, y, d, c, s }>
-      this._lastSeenRawState = new Map();  // username -> firma del último estado crudo recibido
+      this._stateHistory = new Map();
+      this._lastSeenRawState = new Map();
 
       // Bucle principal de red + sincronización de clones (60 FPS)
       setInterval(() => {
@@ -150,26 +160,19 @@
           // ═══════════════════════ APARTADO: SOY UN TONTO ═══════════════════════
           { blockType: Scratch.BlockType.LABEL, text: '─── Soy un tonto ───' },
           {
-            opcode: 'noobQuickPlay',
+            opcode: 'noobQuickPlayNamed',
             blockType: Scratch.BlockType.COMMAND,
-            text: 'entrar fácil como Player automático en sala [ROOM]',
-            arguments: { ROOM: { type: Scratch.ArgumentType.STRING, defaultValue: 'mundo1' } }
+            text: 'entrar fácil en sala [ROOM] con nombre [NAME]',
+            arguments: {
+              ROOM: { type: Scratch.ArgumentType.STRING, defaultValue: 'mundo1' },
+              NAME: { type: Scratch.ArgumentType.STRING, defaultValue: '' }
+            }
           },
           {
-            opcode: 'noobJoinSubRoom',
+            opcode: 'noobSetCustomName',
             blockType: Scratch.BlockType.COMMAND,
-            text: 'entrar a sub-sala tonta [ROOM]',
-            arguments: { ROOM: { type: Scratch.ArgumentType.STRING, defaultValue: 'mundo1' } }
-          },
-          {
-            opcode: 'noobLeaveSubRoom',
-            blockType: Scratch.BlockType.COMMAND,
-            text: 'salir de sub-sala tonta'
-          },
-          {
-            opcode: 'noobGetCombinedRoom',
-            blockType: Scratch.BlockType.REPORTER,
-            text: 'mi sala combinada tonta'
+            text: 'ponerme nombre tonto [NAME]',
+            arguments: { NAME: { type: Scratch.ArgumentType.STRING, defaultValue: 'Toñeca' } }
           },
           {
             opcode: 'noobSetAutoPlayerName',
@@ -188,20 +191,73 @@
             text: 'mi número de Player'
           },
           {
-            opcode: 'noobColorByPlayer',
+            opcode: 'noobJoinSubRoom',
             blockType: Scratch.BlockType.COMMAND,
-            text: 'colorear según mi Player (paso [STEP])',
-            arguments: { STEP: { type: Scratch.ArgumentType.NUMBER, defaultValue: 45 } }
+            text: 'entrar a sub-sala tonta [ROOM]',
+            arguments: { ROOM: { type: Scratch.ArgumentType.STRING, defaultValue: 'mundo1' } }
+          },
+          {
+            opcode: 'noobLeaveSubRoom',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'salir de sub-sala tonta'
+          },
+          {
+            opcode: 'noobGetCombinedRoom',
+            blockType: Scratch.BlockType.REPORTER,
+            text: 'mi sala combinada tonta'
           },
           {
             opcode: 'noobEnableAutoClone',
             blockType: Scratch.BlockType.COMMAND,
-            text: 'activar auto-clon en este sprite'
+            text: 'activar auto-clon en objeto [SPRITE] sincronizando [SYNC]',
+            arguments: {
+              SPRITE: { type: Scratch.ArgumentType.STRING, menu: 'spriteTargets', defaultValue: 'este sprite' },
+              SYNC: { type: Scratch.ArgumentType.STRING, menu: 'syncModes', defaultValue: 'todos' }
+            }
+          },
+          {
+            opcode: 'noobSetCloneTargetSprite',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'crear clones en objeto [SPRITE]',
+            arguments: {
+              SPRITE: { type: Scratch.ArgumentType.STRING, menu: 'spriteTargets', defaultValue: 'este sprite' }
+            }
+          },
+          {
+            opcode: 'noobSetSyncMode',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'sincronizar en auto-clon [SYNC]',
+            arguments: {
+              SYNC: { type: Scratch.ArgumentType.STRING, menu: 'syncModes', defaultValue: 'todos' }
+            }
           },
           {
             opcode: 'noobDisableAutoClone',
             blockType: Scratch.BlockType.COMMAND,
             text: 'apagar auto-clon y borrar clones'
+          },
+          {
+            opcode: 'noobSetCameraVars',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'usar variables de cámara X: [CAMX] Y: [CAMY]',
+            arguments: {
+              CAMX: { type: Scratch.ArgumentType.STRING, defaultValue: 'camX' },
+              CAMY: { type: Scratch.ArgumentType.STRING, defaultValue: 'camY' }
+            }
+          },
+          {
+            opcode: 'noobSetPlayerPosVars',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'usar variables de jugador X: [PX] Y: [PY]',
+            arguments: {
+              PX: { type: Scratch.ArgumentType.STRING, defaultValue: 'playerX' },
+              PY: { type: Scratch.ArgumentType.STRING, defaultValue: 'playerY' }
+            }
+          },
+          {
+            opcode: 'noobClearCustomPosVars',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'usar posición X/Y normal del sprite (quitar variables)'
           },
           {
             opcode: 'noobSetCloneDelay',
@@ -231,6 +287,12 @@
             }
           },
           {
+            opcode: 'noobColorByPlayer',
+            blockType: Scratch.BlockType.COMMAND,
+            text: 'colorear según mi Player (paso [STEP])',
+            arguments: { STEP: { type: Scratch.ArgumentType.NUMBER, defaultValue: 45 } }
+          },
+          {
             opcode: 'noobSpawnByPlayer',
             blockType: Scratch.BlockType.COMMAND,
             text: 'ir a posición inicial según mi Player (separación [DIST])',
@@ -244,7 +306,7 @@
           {
             opcode: 'noobCloneOwner',
             blockType: Scratch.BlockType.REPORTER,
-            text: 'qué Player es este clon'
+            text: 'qué jugador es este clon'
           },
           {
             opcode: 'noobTouchingOtherPlayer',
@@ -273,9 +335,26 @@
           }
         ],
         menus: {
+          spriteTargets: {
+            acceptReporters: true,
+            items: '_getSpriteMenuItems'
+          },
           onOff: {
             acceptReporters: true,
             items: ['activado', 'desactivado']
+          },
+          syncModes: {
+            acceptReporters: true,
+            items: [
+              'todos',
+              'solo posición (X, Y)',
+              'solo dirección',
+              'solo disfraz',
+              'solo tamaño',
+              'posición y dirección',
+              'posición y disfraz',
+              'posición, dirección y disfraz'
+            ]
           },
           playerProps: {
             acceptReporters: true,
@@ -285,31 +364,121 @@
       };
     }
 
+    // Genera dinámicamente la lista de sprites del proyecto para el menú desplegable
+    _getSpriteMenuItems() {
+      const items = ['este sprite'];
+      const vm = Scratch.vm;
+      if (vm && vm.runtime && Array.isArray(vm.runtime.targets)) {
+        for (const t of vm.runtime.targets) {
+          if (t && !t.isStage && t.isOriginal && t.sprite && t.sprite.name) {
+            if (!items.includes(t.sprite.name)) {
+              items.push(t.sprite.name);
+            }
+          }
+        }
+      }
+      return items;
+    }
+
+    // Resuelve el target original a partir de 'este sprite' o el nombre del objeto elegido
+    _resolveOriginalTarget(spriteChoice, utilTarget) {
+      const vm = Scratch.vm;
+      if (!vm || !vm.runtime) return null;
+      const choice = String(spriteChoice ?? '').trim();
+
+      if (!choice || choice.toLowerCase() === 'este sprite') {
+        if (!utilTarget || utilTarget.isStage) return null;
+        return utilTarget.sprite ? utilTarget.sprite.clones[0] : utilTarget;
+      }
+
+      if (typeof vm.runtime.getSpriteTargetByName === 'function') {
+        const found = vm.runtime.getSpriteTargetByName(choice);
+        if (found) return found.sprite ? found.sprite.clones[0] : found;
+      }
+
+      for (const t of vm.runtime.targets) {
+        if (t && !t.isStage && t.isOriginal && t.sprite && t.sprite.name === choice) {
+          return t;
+        }
+      }
+      return null;
+    }
+
     // ═══════════════════════ MODO: SOY UN TONTO ═══════════════════════
 
-    // Devuelve la sala combinada para "Soy un tonto":
-    // Si sala normal es "sala1" y sub-sala tonta es "mundo1" -> "sala1mundo1"
     _noobFullRoom() {
       return (this._room || '') + (this._noobSubRoom || '');
     }
 
-    // Nombre de variable en la nube aislada por la sala combinada (ej: "__ac_sala1mundo1_Player 1")
     _noobStateVarName(username) {
       const fullRoom = this._noobFullRoom();
       return fullRoom ? `__ac_${fullRoom}_${username}` : `__ac_${username}`;
     }
 
-    // Jugadores dentro de la sala normal que además están en mi misma sub-sala tonta (o tienen estado ahí)
     _noobActiveOthers() {
       if (!this._connected) return [];
-      const others = this._users.filter(u => u && u !== this._username);
+      const me = this._username;
+      const others = this._users.filter(u => u && u !== me);
       if (!this._noobSubRoom) return others;
-      // Si hay sub-sala tonta activa (ej: "mundo1"), solo incluir jugadores de la sala normal
-      // que también hayan entrado a esa sub-sala combinada (tienen variable __ac_<sala1mundo1>_<user>)
       return others.filter(u => {
         const raw = this.getVar({ NAME: this._noobStateVarName(u) });
         return Boolean(raw);
       });
+    }
+
+    _readScratchVar(varName, target) {
+      if (!varName) return null;
+      const vm = Scratch.vm;
+      if (!vm || !vm.runtime) return null;
+      const cleanName = String(varName).trim();
+      if (!cleanName) return null;
+
+      if (target && target.variables) {
+        for (const id of Object.keys(target.variables)) {
+          const v = target.variables[id];
+          if (v && v.name === cleanName) {
+            const num = Number(v.value);
+            return Number.isFinite(num) ? num : 0;
+          }
+        }
+      }
+      const stage = vm.runtime.getTargetForStage();
+      if (stage && stage.variables) {
+        for (const id of Object.keys(stage.variables)) {
+          const v = stage.variables[id];
+          if (v && v.name === cleanName) {
+            const num = Number(v.value);
+            return Number.isFinite(num) ? num : 0;
+          }
+        }
+      }
+      return null;
+    }
+
+    _parseSyncMode(modeStr) {
+      const m = String(modeStr || 'todos').toLowerCase().trim();
+      if (m === 'solo posición (x, y)' || m === 'solo posicion (x, y)' || m === 'posicion' || m === 'posición') {
+        return { pos: true, dir: false, costume: false, size: false };
+      }
+      if (m === 'solo dirección' || m === 'solo direccion' || m === 'direccion' || m === 'dirección') {
+        return { pos: false, dir: true, costume: false, size: false };
+      }
+      if (m === 'solo disfraz' || m === 'disfraz') {
+        return { pos: false, dir: false, costume: true, size: false };
+      }
+      if (m === 'solo tamaño' || m === 'solo tamano' || m === 'tamano' || m === 'tamaño') {
+        return { pos: false, dir: false, costume: false, size: true };
+      }
+      if (m === 'posición y dirección' || m === 'posicion y direccion') {
+        return { pos: true, dir: true, costume: false, size: false };
+      }
+      if (m === 'posición y disfraz' || m === 'posicion y disfraz') {
+        return { pos: true, dir: false, costume: true, size: false };
+      }
+      if (m === 'posición, dirección y disfraz' || m === 'posicion, direccion y disfraz') {
+        return { pos: true, dir: true, costume: true, size: false };
+      }
+      return { pos: true, dir: true, costume: true, size: true };
     }
 
     noobJoinSubRoom({ ROOM }) {
@@ -329,17 +498,32 @@
       return this._noobFullRoom();
     }
 
-    // Mantiene la sala normal (ej: "sala1") y entra a la sub-sala tonta (ej: "mundo1" -> "sala1mundo1")
-    async noobQuickPlay({ ROOM }) {
+    async noobQuickPlayNamed({ ROOM, NAME }) {
       this.noobJoinSubRoom({ ROOM });
       await this.connect({ SERVER: WS_BASE + '/' });
       await new Promise(r => setTimeout(r, 350));
-      this.noobSetAutoPlayerName();
+      const custom = this._clean(NAME);
+      if (custom) {
+        this.noobSetCustomName({ NAME: custom });
+      } else {
+        this.noobSetAutoPlayerName();
+      }
+    }
+
+    noobSetCustomName({ NAME }) {
+      const clean = this._clean(NAME).slice(0, 20);
+      if (!clean) return;
+      let finalName = clean;
+      let suffix = 2;
+      while (this._users.includes(finalName) && finalName !== this._username) {
+        finalName = clean.slice(0, 17) + '_' + suffix;
+        suffix++;
+      }
+      this.setUsername({ NAME: finalName });
     }
 
     noobSetAutoPlayerName() {
       let n = 1;
-      // Revisa nombres ocupados en la sala normal y en la sub-sala combinada
       while (
         (this._users.includes('Player ' + n) || Boolean(this.getVar({ NAME: this._noobStateVarName('Player ' + n) }))) &&
         ('Player ' + n) !== this._username
@@ -361,32 +545,69 @@
       return idx !== -1 ? idx + 1 : 1;
     }
 
-    noobColorByPlayer({ STEP }, util) {
-      const target = util?.target;
-      if (!target || target.isStage) return;
-      const num = this.noobMyPlayerNumber();
-      const step = Number(STEP) || 0;
-      const hue = ((num - 1) * step) % 200;
-      try {
-        target.setEffect('color', hue);
-      } catch (_) {}
+    // Activa el auto-clon: el sprite que ejecuta el bloque envía su estado,
+    // y los clones se fabrican dentro de [SPRITE] (puede ser el mismo u otro objeto más ligero)
+    noobEnableAutoClone({ SPRITE, SYNC }, util) {
+      const sourceTarget = util?.target;
+      if (!sourceTarget || sourceTarget.isStage) return;
+      if (this._cloneOwnerMap.has(sourceTarget)) return;
+
+      const sourceOriginal = sourceTarget.sprite ? sourceTarget.sprite.clones[0] : sourceTarget;
+      const cloneHost = this._resolveOriginalTarget(SPRITE, sourceOriginal) || sourceOriginal;
+
+      if (this._autoCloneTargetId && this._autoCloneTargetId !== cloneHost.id) {
+        this._clearAllRemoteClones();
+      }
+
+      this._autoCloneSourceId = sourceOriginal.id;
+      this._autoCloneTargetId = cloneHost.id;
+      this._syncMask = this._parseSyncMode(SYNC);
     }
 
-    noobEnableAutoClone(args, util) {
-      const target = util?.target;
-      if (!target || target.isStage) return;
-      const original = target.sprite ? target.sprite.clones[0] : target;
-      this._autoCloneSpriteId = original.id;
+    // Cambia en qué objeto se crean los clones sin perder la configuración actual
+    noobSetCloneTargetSprite({ SPRITE }, util) {
+      const utilTarget = util?.target;
+      const fallback = this._autoCloneSourceId
+        ? Scratch.vm?.runtime?.getTargetById(this._autoCloneSourceId)
+        : utilTarget;
+      const cloneHost = this._resolveOriginalTarget(SPRITE, fallback);
+      if (!cloneHost) return;
+
+      if (this._autoCloneTargetId !== cloneHost.id) {
+        this._clearAllRemoteClones();
+        this._autoCloneTargetId = cloneHost.id;
+      }
+    }
+
+    noobSetSyncMode({ SYNC }) {
+      this._syncMask = this._parseSyncMode(SYNC);
     }
 
     noobDisableAutoClone() {
-      this._autoCloneSpriteId = null;
+      this._autoCloneSourceId = null;
+      this._autoCloneTargetId = null;
       this._clearAllRemoteClones();
       this._stateHistory.clear();
       this._lastSeenRawState.clear();
     }
 
-    // Configura el delay en milisegundos. Si es <= 0, no hace nada (sin buffer de retraso).
+    noobSetCameraVars({ CAMX, CAMY }) {
+      this._camVarX = String(CAMX ?? '').trim();
+      this._camVarY = String(CAMY ?? '').trim();
+    }
+
+    noobSetPlayerPosVars({ PX, PY }) {
+      this._playerVarX = String(PX ?? '').trim();
+      this._playerVarY = String(PY ?? '').trim();
+    }
+
+    noobClearCustomPosVars() {
+      this._camVarX = '';
+      this._camVarY = '';
+      this._playerVarX = '';
+      this._playerVarY = '';
+    }
+
     noobSetCloneDelay({ MS }) {
       const val = Number(MS);
       const next = Number.isFinite(val) && val > 0 ? Math.min(10000, val) : 0;
@@ -416,6 +637,18 @@
       this._showChatBubbles = String(STATE).toLowerCase() === 'activado';
     }
 
+    noobColorByPlayer({ STEP }, util) {
+      const target = util?.target;
+      if (!target || target.isStage) return;
+      if (this._cloneOwnerMap.has(target)) return;
+      const num = this.noobMyPlayerNumber();
+      const step = Number(STEP) || 0;
+      const hue = ((num - 1) * step) % 200;
+      try {
+        target.setEffect('color', hue);
+      } catch (_) {}
+    }
+
     noobSpawnByPlayer({ DIST }, util) {
       const target = util?.target;
       if (!target || target.isStage) return;
@@ -441,13 +674,18 @@
       return this.noobTouchedPlayerName(args, util) !== '';
     }
 
+    // Funciona tanto si los clones están en el mismo sprite como si se crearon en otro objeto
     noobTouchedPlayerName(args, util) {
       const target = util?.target;
       if (!target || target.isStage) return '';
       for (const [user, clone] of this._remoteClones.entries()) {
         if (clone === target) continue;
         try {
-          if (target.isTouchingObject(clone.sprite.name)) {
+          const sameSprite = clone.sprite === target.sprite;
+          const touching = sameSprite
+            ? true
+            : target.isTouchingObject(clone.sprite.name);
+          if (touching) {
             const dx = target.x - clone.x;
             const dy = target.y - clone.y;
             const hitRadius = Math.max(20, (target.size + clone.size) * 0.25);
@@ -461,8 +699,13 @@
     noobGoToPlayer({ NAME }, util) {
       const target = util?.target;
       if (!target || target.isStage) return;
+      if (this._cloneOwnerMap.has(target)) return;
       const state = this._getRemoteState(String(NAME).trim());
-      if (state) target.setXY(state.x, state.y);
+      if (state) {
+        const camX = this._readScratchVar(this._camVarX, target) ?? 0;
+        const camY = this._readScratchVar(this._camVarY, target) ?? 0;
+        target.setXY(state.x - camX, state.y - camY);
+      }
     }
 
     noobPlayerProp({ PROP, NAME }) {
@@ -490,7 +733,20 @@
       } catch (_) {}
     }
 
-    // Lee el estado crudo actual de un jugador desde la variable de la sala combinada (ej: __ac_sala1mundo1_Player 1)
+    _isolateRemoteClone(clone) {
+      if (!clone || clone._cloud32Isolated) return;
+      clone._cloud32Isolated = true;
+      clone.startHats = () => [];
+      clone.startGesture = () => {};
+      clone.onGreenFlag = () => {};
+      try {
+        const vm = Scratch.vm;
+        if (vm && vm.runtime) {
+          vm.runtime.stopForTarget(clone);
+        }
+      } catch (_) {}
+    }
+
     _parseRawState(username) {
       if (!username) return null;
       const raw = this.getVar({ NAME: this._noobStateVarName(username) });
@@ -555,7 +811,7 @@
             x: a.x + (b.x - a.x) * alpha,
             y: a.y + (b.y - a.y) * alpha,
             dir: a.dir,
-            costume: alpha >= 0.5 ? b.costume : a.costume,
+            costume: a.costume,
             size: a.size + (b.size - a.size) * alpha
           };
         }
@@ -577,35 +833,54 @@
 
     _tickAutoClone() {
       const vm = Scratch.vm;
-      if (!vm || !vm.runtime || !this._autoCloneSpriteId) return;
+      if (!vm || !vm.runtime || !this._autoCloneSourceId) return;
 
-      const master = vm.runtime.getTargetById(this._autoCloneSpriteId);
-      if (!master) {
-        this._autoCloneSpriteId = null;
+      const sourceSprite = vm.runtime.getTargetById(this._autoCloneSourceId);
+      if (!sourceSprite) {
+        this._autoCloneSourceId = null;
+        this._autoCloneTargetId = null;
         this._clearAllRemoteClones();
         return;
       }
 
+      // El objeto donde se fabrican los clones (puede ser el mismo u otro sprite ligero elegido)
+      const cloneHost = (this._autoCloneTargetId && vm.runtime.getTargetById(this._autoCloneTargetId))
+        || sourceSprite;
+
       const now = performance.now();
 
-      // 1. Enviar mi posición/disfraz a la variable de la sala combinada (ej: __ac_sala1mundo1_Player 1)
+      // Leer variables personalizadas de jugador y cámara si fueron configuradas
+      const customPX = this._readScratchVar(this._playerVarX, sourceSprite);
+      const customPY = this._readScratchVar(this._playerVarY, sourceSprite);
+      const camX     = this._readScratchVar(this._camVarX, sourceSprite) ?? 0;
+      const camY     = this._readScratchVar(this._camVarY, sourceSprite) ?? 0;
+
+      const sendX = customPX !== null ? customPX : (sourceSprite.x + camX);
+      const sendY = customPY !== null ? customPY : (sourceSprite.y + camY);
+
+      // 1. Enviar mi estado desde sourceSprite a la nube ~20 veces por segundo
       if (this._connected && this._username && (now - this._lastAutoSync >= 50)) {
         this._lastAutoSync = now;
         const payload = JSON.stringify({
-          x: Math.round(master.x * 10) / 10,
-          y: Math.round(master.y * 10) / 10,
-          d: Math.round(master.direction),
-          c: master.currentCostume + 1,
-          s: Math.round(master.size)
+          x: Math.round(sendX * 10) / 10,
+          y: Math.round(sendY * 10) / 10,
+          d: Math.round(sourceSprite.direction),
+          c: sourceSprite.currentCostume + 1,
+          s: Math.round(sourceSprite.size)
         });
         this.setVar({ NAME: this._noobStateVarName(this._username), VALUE: payload });
       }
 
-      // 2. Eliminar clones de jugadores que ya salieron de la sala normal o de esta sub-sala tonta
+      // 2. Eliminar clones de jugadores que ya salieron o que ya no coinciden con el host elegido
       const activeOthers = this._noobActiveOthers();
 
       for (const [user, cloneTarget] of this._remoteClones.entries()) {
-        if (!activeOthers.includes(user) || !vm.runtime.getTargetById(cloneTarget.id)) {
+        if (
+          user === this._username ||
+          !activeOthers.includes(user) ||
+          !vm.runtime.getTargetById(cloneTarget.id) ||
+          cloneTarget.sprite !== cloneHost.sprite
+        ) {
           try {
             this._setTargetBubble(cloneTarget, '');
             vm.runtime.disposeTarget(cloneTarget);
@@ -616,39 +891,60 @@
         }
       }
 
-      // 3. Crear o actualizar clones para cada jugador en la misma sala combinada
+      // 3. Crear o actualizar clones dentro de cloneHost
       const useDelay = this._cloneDelayMs > 0;
+      const mask = this._syncMask;
+
       for (const user of activeOthers) {
+        if (!user || user === this._username) continue;
         const state = this._getRemoteState(user, now);
         if (!state) continue;
+
+        const screenTargetX = state.x - camX;
+        const screenTargetY = state.y - camY;
 
         let clone = this._remoteClones.get(user);
         if (!clone) {
           try {
-            clone = master.makeClone();
+            clone = cloneHost.makeClone();
             if (!clone) continue;
             vm.runtime.addTarget(clone);
+            this._isolateRemoteClone(clone);
             clone.setVisible(true);
-            clone.setXY(state.x, state.y);
+            if (mask.pos) clone.setXY(screenTargetX, screenTargetY);
             this._remoteClones.set(user, clone);
             this._cloneOwnerMap.set(clone, user);
           } catch (e) {
             console.error('[Cloud32 AutoClone] Error creando clon:', e);
             continue;
           }
+        } else {
+          this._isolateRemoteClone(clone);
         }
 
-        if (useDelay) {
-          clone.setXY(state.x, state.y);
-        } else {
-          const lerpX = clone.x + (state.x - clone.x) * 0.35;
-          const lerpY = clone.y + (state.y - clone.y) * 0.35;
-          clone.setXY(lerpX, lerpY);
+        if (mask.pos) {
+          if (useDelay) {
+            clone.setXY(screenTargetX, screenTargetY);
+          } else {
+            const lerpX = clone.x + (screenTargetX - clone.x) * 0.35;
+            const lerpY = clone.y + (screenTargetY - clone.y) * 0.35;
+            clone.setXY(lerpX, lerpY);
+          }
         }
-        clone.setDirection(state.dir);
-        clone.setSize(state.size);
-        if (clone.currentCostume !== state.costume - 1) {
-          clone.setCostume(state.costume - 1);
+
+        if (mask.dir) {
+          clone.setDirection(state.dir);
+        }
+
+        if (mask.size) {
+          clone.setSize(state.size);
+        }
+
+        if (mask.costume) {
+          const targetIdx = Math.max(0, state.costume - 1);
+          if (clone.currentCostume !== targetIdx && targetIdx < clone.sprite.costumes.length) {
+            clone.setCostume(targetIdx);
+          }
         }
 
         const chatExp = this._chatBubbleUntil.get(user) || 0;
@@ -870,7 +1166,17 @@
     // ═══════════════════════ JUGADORES ═══════════════════════
 
     setUsername({ NAME }) {
-      this._username = this._clean(NAME).slice(0, 20);
+      const next = this._clean(NAME).slice(0, 20);
+      if (next === this._username) return;
+      if (this._remoteClones.has(next)) {
+        try {
+          const old = this._remoteClones.get(next);
+          this._setTargetBubble(old, '');
+          if (Scratch.vm?.runtime) Scratch.vm.runtime.disposeTarget(old);
+        } catch (_) {}
+        this._remoteClones.delete(next);
+      }
+      this._username = next;
       if (this._connected) this._sendIdentity();
     }
     getUsername()   { return this._username; }
