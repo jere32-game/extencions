@@ -1,7 +1,7 @@
-// Cloud32 TurboWarp Extension v8.6
+// Cloud32 TurboWarp Extension v8.7
+// - Cámara instantánea en clones: el cambio de camX/camY se aplica sin lag para evitar desfasajes con paredes
+// - Caché rápido de variables de Scratch para cámara y jugador
 // - Permite elegir en qué objeto (sprite) se crean los clones remotos para optimizar rendimiento
-// - Parche de clones: los clones remotos bloquean hats/eventos/teclas y nunca se pegan al jugador local
-// - Delay arreglado: disfraces y direcciones usan muestreo temporal exacto sin saltos ni giros raros
 (function(Scratch) {
   'use strict';
 
@@ -74,8 +74,8 @@
 
       // ─── Estado del modo "Soy un tonto" ───
       this._noobSubRoom = '';
-      this._autoCloneSourceId = null;    // ID del sprite que envía su posición/disfraz/etc. (jugador local)
-      this._autoCloneTargetId = null;    // ID del sprite donde se fabrican los clones remotos (puede ser otro objeto más ligero)
+      this._autoCloneSourceId = null;
+      this._autoCloneTargetId = null;
       this._remoteClones = new Map();      // username -> RenderedTarget
       this._cloneOwnerMap = new WeakMap(); // RenderedTarget -> username
       this._lastAutoSync = 0;
@@ -92,6 +92,9 @@
       this._camVarY = '';
       this._playerVarX = '';
       this._playerVarY = '';
+      this._varRefCache = new Map();       // "targetId:varName" -> variable object
+      this._prevCamX = null;
+      this._prevCamY = null;
 
       // Delay / Historial (0 = desactivado, no hace nada)
       this._cloneDelayMs = 0;
@@ -364,7 +367,6 @@
       };
     }
 
-    // Genera dinámicamente la lista de sprites del proyecto para el menú desplegable
     _getSpriteMenuItems() {
       const items = ['este sprite'];
       const vm = Scratch.vm;
@@ -380,7 +382,6 @@
       return items;
     }
 
-    // Resuelve el target original a partir de 'este sprite' o el nombre del objeto elegido
     _resolveOriginalTarget(spriteChoice, utilTarget) {
       const vm = Scratch.vm;
       if (!vm || !vm.runtime) return null;
@@ -426,6 +427,7 @@
       });
     }
 
+    // Lectura rápida con caché para que la cámara responda en el acto sin recorrer variables cada frame
     _readScratchVar(varName, target) {
       if (!varName) return null;
       const vm = Scratch.vm;
@@ -433,10 +435,18 @@
       const cleanName = String(varName).trim();
       if (!cleanName) return null;
 
+      const cacheKey = (target ? target.id : 'stage') + ':' + cleanName;
+      let cached = this._varRefCache.get(cacheKey);
+      if (cached && cached.name === cleanName) {
+        const num = Number(cached.value);
+        return Number.isFinite(num) ? num : 0;
+      }
+
       if (target && target.variables) {
         for (const id of Object.keys(target.variables)) {
           const v = target.variables[id];
           if (v && v.name === cleanName) {
+            this._varRefCache.set(cacheKey, v);
             const num = Number(v.value);
             return Number.isFinite(num) ? num : 0;
           }
@@ -447,6 +457,7 @@
         for (const id of Object.keys(stage.variables)) {
           const v = stage.variables[id];
           if (v && v.name === cleanName) {
+            this._varRefCache.set(cacheKey, v);
             const num = Number(v.value);
             return Number.isFinite(num) ? num : 0;
           }
@@ -545,8 +556,6 @@
       return idx !== -1 ? idx + 1 : 1;
     }
 
-    // Activa el auto-clon: el sprite que ejecuta el bloque envía su estado,
-    // y los clones se fabrican dentro de [SPRITE] (puede ser el mismo u otro objeto más ligero)
     noobEnableAutoClone({ SPRITE, SYNC }, util) {
       const sourceTarget = util?.target;
       if (!sourceTarget || sourceTarget.isStage) return;
@@ -562,9 +571,10 @@
       this._autoCloneSourceId = sourceOriginal.id;
       this._autoCloneTargetId = cloneHost.id;
       this._syncMask = this._parseSyncMode(SYNC);
+      this._prevCamX = null;
+      this._prevCamY = null;
     }
 
-    // Cambia en qué objeto se crean los clones sin perder la configuración actual
     noobSetCloneTargetSprite({ SPRITE }, util) {
       const utilTarget = util?.target;
       const fallback = this._autoCloneSourceId
@@ -586,6 +596,9 @@
     noobDisableAutoClone() {
       this._autoCloneSourceId = null;
       this._autoCloneTargetId = null;
+      this._prevCamX = null;
+      this._prevCamY = null;
+      this._varRefCache.clear();
       this._clearAllRemoteClones();
       this._stateHistory.clear();
       this._lastSeenRawState.clear();
@@ -594,11 +607,15 @@
     noobSetCameraVars({ CAMX, CAMY }) {
       this._camVarX = String(CAMX ?? '').trim();
       this._camVarY = String(CAMY ?? '').trim();
+      this._varRefCache.clear();
+      this._prevCamX = null;
+      this._prevCamY = null;
     }
 
     noobSetPlayerPosVars({ PX, PY }) {
       this._playerVarX = String(PX ?? '').trim();
       this._playerVarY = String(PY ?? '').trim();
+      this._varRefCache.clear();
     }
 
     noobClearCustomPosVars() {
@@ -606,6 +623,9 @@
       this._camVarY = '';
       this._playerVarX = '';
       this._playerVarY = '';
+      this._varRefCache.clear();
+      this._prevCamX = null;
+      this._prevCamY = null;
     }
 
     noobSetCloneDelay({ MS }) {
@@ -674,7 +694,6 @@
       return this.noobTouchedPlayerName(args, util) !== '';
     }
 
-    // Funciona tanto si los clones están en el mismo sprite como si se crearon en otro objeto
     noobTouchedPlayerName(args, util) {
       const target = util?.target;
       if (!target || target.isStage) return '';
@@ -843,22 +862,25 @@
         return;
       }
 
-      // El objeto donde se fabrican los clones (puede ser el mismo u otro sprite ligero elegido)
       const cloneHost = (this._autoCloneTargetId && vm.runtime.getTargetById(this._autoCloneTargetId))
         || sourceSprite;
 
       const now = performance.now();
 
-      // Leer variables personalizadas de jugador y cámara si fueron configuradas
       const customPX = this._readScratchVar(this._playerVarX, sourceSprite);
       const customPY = this._readScratchVar(this._playerVarY, sourceSprite);
       const camX     = this._readScratchVar(this._camVarX, sourceSprite) ?? 0;
       const camY     = this._readScratchVar(this._camVarY, sourceSprite) ?? 0;
 
+      // Desplazamiento instantáneo de cámara desde el frame anterior (evita lag en paredes)
+      const deltaCamX = this._prevCamX === null ? 0 : (camX - this._prevCamX);
+      const deltaCamY = this._prevCamY === null ? 0 : (camY - this._prevCamY);
+      this._prevCamX = camX;
+      this._prevCamY = camY;
+
       const sendX = customPX !== null ? customPX : (sourceSprite.x + camX);
       const sendY = customPY !== null ? customPY : (sourceSprite.y + camY);
 
-      // 1. Enviar mi estado desde sourceSprite a la nube ~20 veces por segundo
       if (this._connected && this._username && (now - this._lastAutoSync >= 50)) {
         this._lastAutoSync = now;
         const payload = JSON.stringify({
@@ -871,7 +893,6 @@
         this.setVar({ NAME: this._noobStateVarName(this._username), VALUE: payload });
       }
 
-      // 2. Eliminar clones de jugadores que ya salieron o que ya no coinciden con el host elegido
       const activeOthers = this._noobActiveOthers();
 
       for (const [user, cloneTarget] of this._remoteClones.entries()) {
@@ -891,7 +912,6 @@
         }
       }
 
-      // 3. Crear o actualizar clones dentro de cloneHost
       const useDelay = this._cloneDelayMs > 0;
       const mask = this._syncMask;
 
@@ -926,9 +946,12 @@
           if (useDelay) {
             clone.setXY(screenTargetX, screenTargetY);
           } else {
-            const lerpX = clone.x + (screenTargetX - clone.x) * 0.35;
-            const lerpY = clone.y + (screenTargetY - clone.y) * 0.35;
-            clone.setXY(lerpX, lerpY);
+            // Aplicar deltaCam inmediatamente para que la cámara nunca arrastre los clones tarde
+            const baseX = clone.x - deltaCamX;
+            const baseY = clone.y - deltaCamY;
+            const nextX = baseX + (screenTargetX - baseX) * 0.65;
+            const nextY = baseY + (screenTargetY - baseY) * 0.65;
+            clone.setXY(nextX, nextY);
           }
         }
 
@@ -988,6 +1011,9 @@
       this._rawUsers = [];
       this._users = [];
       this._outQueue = {};
+      this._prevCamX = null;
+      this._prevCamY = null;
+      this._varRefCache.clear();
       this._clearAllRemoteClones();
       this._stateHistory.clear();
       this._lastSeenRawState.clear();
