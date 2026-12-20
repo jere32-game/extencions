@@ -1,4 +1,4 @@
-﻿// =====================================================================
+// =====================================================================
 //  Colaboración de Proyectos  ·  extensión para TurboWarp (UNSANDBOXED)
 //
 //  - Sin bloques: todo se maneja desde la pestaña «Colaborar» (junto a Sonidos).
@@ -28,7 +28,7 @@
   const LS_KEY = 'projectcollab.settings.v1';
   const DEFAULTS = {
     name: '',
-    server: 'wss://cloud32.wisp.uno/',
+    server: 'wss://cloud32.vercel.app/',
     yyf: 'https://yyf.mubilop.com',
     cursors: true,
     toasts: true,
