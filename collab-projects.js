@@ -1,8 +1,8 @@
 ﻿// =====================================================================
 //  Colaboración de Proyectos  ·  extensión para TurboWarp (UNSANDBOXED)
 //
-//  - Sin bloques: todo se maneja desde un panel flotante (botón 👥).
-//  - Salas: crear, unirse (lista pública o código) y salir (reinicia el editor).
+//  - Sin bloques: todo se maneja desde la pestaña «Colaborar» (junto a Sonidos).
+//  - Salas: crear, unirse (lista pública o código) y salir (sin reiniciar la página).
 //  - Anfitrión = autoridad. Guarda y ordena todos los cambios de todos, y
 //    puede recargar el proyecto a quien tenga lag o se reconecte.
 //  - Cursores con nombre, avisos de entrada/salida, chat y registro de actividad.
@@ -28,11 +28,12 @@
   const LS_KEY = 'projectcollab.settings.v1';
   const DEFAULTS = {
     name: '',
-    server: 'wss://cloud32.vercel.app/',
+    server: 'wss://cloud32.wisp.uno/',
     yyf: 'https://yyf.mubilop.com',
     cursors: true,
     toasts: true,
-    syncProps: true
+    syncProps: true,
+    cur: { c: '', sh: 'arrow', sz: 1, em: '' }
   };
   const COLORS = ['#ef4444', '#f97316', '#eab308', '#22c55e', '#14b8a6', '#3b82f6', '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16'];
   const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -80,6 +81,32 @@
     }
     return el;
   };
+
+  // ---- cursores personalizables ----
+  const HOLD_TYPES = new Set(['create', 'move', 'delete']);
+  const HEX = /^#[0-9a-fA-F]{6}$/;
+  const SHAPE_NAMES = ['arrow', 'dot', 'cross', 'star', 'heart', 'diamond'];
+  const SHAPE_LABELS = { arrow: 'Flecha', dot: 'Punto', cross: 'Cruz', star: 'Estrella', heart: 'Corazón', diamond: 'Rombo' };
+  const DEFAULT_STYLE = { c: '', sh: 'arrow', sz: 1, em: '' };
+  const SHAPE_PATHS = {
+    arrow: (c) => `<path d="M2 1.5 L2 14.5 L5.6 11.3 L8.2 17 L10.6 16 L8.1 10.4 L13 10.2 Z" fill="${c}" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/>`,
+    dot: (c) => `<circle cx="9" cy="9" r="5.5" fill="${c}" stroke="#fff" stroke-width="1.6"/>`,
+    cross: (c) => `<path d="M9 1.8V16.2M1.8 9H16.2" stroke="#fff" stroke-width="4.4" stroke-linecap="round"/><path d="M9 1.8V16.2M1.8 9H16.2" stroke="${c}" stroke-width="2.2" stroke-linecap="round"/>`,
+    star: (c) => `<path d="M9 1.3 L11.2 6.3 L16.6 6.8 L12.5 10.4 L13.8 15.8 L9 13 L4.2 15.8 L5.5 10.4 L1.4 6.8 L6.8 6.3 Z" fill="${c}" stroke="#fff" stroke-width="1.1" stroke-linejoin="round"/>`,
+    heart: (c) => `<path d="M9 16 C2 11 1.5 7 3.5 4.8 C5.5 2.8 8 3.6 9 5.6 C10 3.6 12.5 2.8 14.5 4.8 C16.5 7 16 11 9 16 Z" fill="${c}" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/>`,
+    diamond: (c) => `<path d="M9 1.5 L16 9 L9 16.5 L2 9 Z" fill="${c}" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/>`
+  };
+  const shapeSvg = (shape, col, px) => `<svg width="${px}" height="${px}" viewBox="0 0 18 18">${(SHAPE_PATHS[shape] || SHAPE_PATHS.arrow)(HEX.test(col) ? col : '#0ea5e9')}</svg>`;
+  function makeIcon(s, col) {
+    const sz = (s && s.sz) || 1;
+    const box = h('div', { class: 'ic' });
+    if (s && s.em) { box.classList.add('emo'); box.style.fontSize = Math.round(20 * sz) + 'px'; box.textContent = s.em; return box; }
+    const shape = (s && s.sh) || 'arrow';
+    box.innerHTML = shapeSvg(shape, col, Math.round(18 * sz));
+    if (shape !== 'arrow') box.style.margin = `${-9 * sz}px 0 0 ${-9 * sz}px`;
+    return box;
+  }
+  const TAB_ICON = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#0ea5e9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><circle cx="17" cy="9" r="2.4"/><path d="M16.5 14.2c2.7.2 4.5 2.4 4.5 5.8"/></svg>');
 
   async function pipeBytes(u8, stream) {
     const w = stream.writable.getWriter();
@@ -240,6 +267,21 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
 .dlg{background:#111827;color:#e5e7eb;border:1px solid #374151;border-radius:14px;padding:18px;width:min(430px,92vw)}
 .dlg h3{margin:0 0 8px;font-size:16px}
 .dlg p{margin:0 0 14px;font-size:13px;line-height:1.45;color:#cbd5e1}
+.panel.dock{position:absolute;inset:0;width:auto;height:auto;min-width:0;min-height:0;max-width:none;max-height:none;border:0;border-radius:0;box-shadow:none;resize:none}
+.panel.dock .head{cursor:default}
+.panel.dock .pane{max-width:820px;margin:0 auto}
+.cur .ic{transition:transform .08s}
+.cur .ic.emo{line-height:1;margin:-.55em 0 0 -.5em}
+.cur.down .ic{transform:scale(.7)}
+.cur.down::after{content:"";position:absolute;left:-7px;top:-7px;width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.9);animation:cpring .35s ease-out}
+@keyframes cpring{from{transform:scale(.4);opacity:1}to{transform:scale(1.25);opacity:.15}}
+.cur.edge .ic,.cur.edge .lab{opacity:.55}
+.ghost{position:absolute;pointer-events:none;border-radius:6px;opacity:.85;border:2px solid #fff;padding:3px 7px;font-size:11.5px;font-weight:600;color:#fff;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;box-shadow:0 8px 16px rgba(0,0,0,.35);z-index:-1}
+.prev{position:relative;height:84px;background:#0b1220;border:1px solid #374151;border-radius:8px;margin-bottom:6px;overflow:hidden}
+.swatch{width:22px;height:22px;border-radius:50%;border:2px solid transparent;cursor:pointer;display:inline-block}
+.swatch.on{border-color:#fff}
+.btn.shp{padding:5px 7px}
+.btn.shp svg{display:block}
 `;
   const cursorSvg = (color) => `<svg width="18" height="18" viewBox="0 0 18 18"><path d="M2 1.5 L2 14.5 L5.6 11.3 L8.2 17 L10.6 16 L8.1 10.4 L13 10.2 Z" fill="${color}" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
 
@@ -254,6 +296,8 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
         name: (this.cfg.name || '').trim() || 'Usuario' + (100 + Math.floor(Math.random() * 900)),
         color: colorFor(uid)
       };
+      this.cfg.cur = this._cleanStyle(this.cfg.cur);
+      if (this.cfg.cur.c) this.me.color = this.cfg.cur.c;
       // red
       this.ws = null; this.wsState = 'off'; this._wsTry = 0; this._wsTimer = null; this._manualClose = false; this._wantConn = false;
       this._outQ = []; this._curOut = null;
@@ -280,11 +324,19 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       this.progress = null; this.unread = 0; this._leftRecently = new Set(); this._joinWait = null;
       this._cursors = new Map(); this._t = 0; this._hooked = false; this._blockly = null; this._refreshT = null; this._uiT = null;
       this.activeTab = 'lobby';
+      this._allowLoad = 0; this._origLoad = null;
+      this._holdOps = []; this._holdAt = 0;
+      this._ptr = null; this._ptrDirty = false; this._hadDg = false; this._lastD = 0;
+      this._docked = false; this._dockActive = false; this._tabLi = null; this._tabBadge = null;
+      this.$dockHost = null; this.$dockRoot = null; this._prevSel = null; this._unCls = ''; this._stT = null;
 
       this._buildUI();
       this._bindGlobal();
+      this._installLoadLock();
+      this._fetchBlockly();
       this._tickT = setInterval(() => this._tick(), 1000);
       try { Scratch.vm.runtime.on('PROJECT_CHANGED', () => this._onProjectChanged()); } catch (_) { /* sin VM */ }
+      this._ensureDock();
       this._tab('lobby');
       this._openPanel();
     }
@@ -298,7 +350,7 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
         color3: '#0369a1',
         blocks: [
           // No hay bloques: solo un botón de la paleta que abre el panel.
-          { blockType: Scratch.BlockType.BUTTON, text: 'Abrir panel de colaboración', func: 'openPanel' }
+          { blockType: Scratch.BlockType.BUTTON, text: 'Abrir pestaña de colaboración', func: 'openPanel' }
         ]
       };
     }
@@ -345,7 +397,7 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
         h('span', { class: 'title' }, '👥 Colaboración'), this.$status,
         h('button', { class: 'x', title: 'Cerrar', onclick: () => this._closePanel() }, '✕'));
       this._makeDraggable(panel, head);
-      const defs = [['lobby', 'Salas'], ['room', 'Sala'], ['chat', 'Chat'], ['log', 'Actividad']];
+      const defs = [['lobby', 'Salas'], ['room', 'Sala'], ['cursor', 'Cursor'], ['chat', 'Chat'], ['log', 'Actividad']];
       this._tabs = {}; this.$tabBtns = {};
       const tabbar = h('div', { class: 'tabs' });
       const body = h('div', { class: 'body' });
@@ -358,6 +410,7 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       }
       this._tabs.lobby = this._buildLobby();
       this._tabs.room = this._buildRoom();
+      this._tabs.cursor = this._buildCursorTab();
       this._tabs.chat = this._buildChat();
       this._tabs.log = this._buildLog();
       for (const [id] of defs) body.append(this._tabs[id].el);
@@ -368,6 +421,7 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
 
     _makeDraggable(panel, head) {
       head.addEventListener('pointerdown', (e) => {
+        if (this._docked) return;
         if (e.target.closest && e.target.closest('button')) return;
         const r = panel.getBoundingClientRect();
         const dx = e.clientX - r.left; const dy = e.clientY - r.top;
@@ -444,6 +498,7 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
           r.priv ? h('div', { class: 'muted', style: 'margin-top:6px' }, '🔒 Sala privada: no aparece en la lista.') : null));
         if (this.mode === 'joining') el.append(h('div', { class: 'warn' }, 'Entrando a la sala… esperando al anfitrión.'));
         if (this.mode === 'guest' && !this.hostOnline) el.append(h('div', { class: 'warn' }, 'Sin señal del anfitrión. Tus cambios se guardan cuando vuelva.'));
+        if (this.mode === 'guest') el.append(h('div', { class: 'muted', style: 'margin-bottom:8px' }, '🔒 Solo el creador de la sala puede cargar o crear proyectos.'));
         if (this.mode === 'guest' && this.pending.size) el.append(h('div', { class: 'muted', style: 'margin-bottom:8px' }, `${this.pending.size} cambio(s) esperando confirmación del anfitrión.`));
         el.append(h('div', { class: 'muted', style: 'margin-bottom:8px' },
           this.ready ? `Sincronizado · cambio #${isHost ? this.seq : this.lastSeq}` : 'Sincronizando…'));
@@ -518,13 +573,117 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       if (id === 'chat') setTimeout(() => this._tabs.chat.input.focus(), 30);
     }
     _openPanel() {
-      this.$panel.classList.remove('hidden');
+      if (this._docked && this._tabLi) this._activateDock();
+      else this.$panel.classList.remove('hidden');
       if (this.mode === 'lobby') { this._wantConn = true; this._connect(); }
       this._ui();
     }
-    _closePanel() { this.$panel.classList.add('hidden'); this._ui(); }
-    _togglePanel() { this.$panel.classList.contains('hidden') ? this._openPanel() : this._closePanel(); }
-    _panelOpen() { return !this.$panel.classList.contains('hidden'); }
+    _closePanel() {
+      if (this._docked) this._deactivateDock(); else this.$panel.classList.add('hidden');
+      this._ui();
+    }
+    _togglePanel() { this._panelOpen() ? this._closePanel() : this._openPanel(); }
+    _panelOpen() { return this._docked ? this._dockActive : !this.$panel.classList.contains('hidden'); }
+
+    /* ===================== pestaña dentro de TurboWarp ===================== */
+    _tabItems(ul) { return [...ul.children].filter((x) => x.tagName === 'LI' && !x.hasAttribute('data-projectcollab')); }
+    _findTabList() {
+      for (const ul of document.querySelectorAll('ul[role="tablist"]')) if (this._tabItems(ul).length >= 3) return ul;
+      return null;
+    }
+    _ensureDock() {
+      let ul = null;
+      try { ul = this._findTabList(); } catch (_) { /* ignore */ }
+      if (!ul) return;
+      if (this._tabLi && this._tabLi.parentNode === ul && this.$dockHost && this.$dockHost.parentNode === ul.parentNode) { this._dockLayout(ul); return; }
+      try { this._mountDock(ul); } catch (e) { console.error('[Colab] pestaña', e); }
+    }
+    _mountDock(ul) {
+      const items = this._tabItems(ul);
+      const wasOpen = this._panelOpen();
+      const unsel = items.find((x) => x.getAttribute('aria-selected') !== 'true') || items[0];
+      this._unCls = unsel.className;
+      if (this._tabLi) this._tabLi.remove();
+      if (this.$dockHost) this.$dockHost.remove();
+      this._dockActive = false; this._prevSel = null;
+      const li = items[items.length - 1].cloneNode(true);
+      li.removeAttribute('id'); li.removeAttribute('aria-controls');
+      li.setAttribute('aria-selected', 'false'); li.setAttribute('data-projectcollab', '1');
+      li.className = this._unCls;
+      const img = li.querySelector('img');
+      if (img) { img.src = TAB_ICON; img.removeAttribute('srcset'); }
+      const leaves = [...li.querySelectorAll('*')].filter((x) => !x.children.length && x.tagName !== 'IMG' && x.textContent.trim());
+      const lab = leaves[leaves.length - 1];
+      if (lab) lab.textContent = 'Colaborar'; else li.append(h('span', null, 'Colaborar'));
+      this._tabBadge = h('span', { style: 'display:none;margin-left:6px;background:#ef4444;color:#fff;border-radius:9px;min-width:16px;height:16px;line-height:16px;font-size:11px;font-weight:700;text-align:center;padding:0 4px' }, '0');
+      (lab || li).append(this._tabBadge);
+      li.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); this._activateDock(); });
+      ul.append(li);
+      this._tabLi = li;
+      if (!ul.__projectcollab) {
+        ul.__projectcollab = true;
+        // Al tocar cualquier otra pestaña de TurboWarp, se cierra la nuestra (antes de que React procese el clic).
+        ul.addEventListener('click', (e) => {
+          const x = e.target && e.target.closest ? e.target.closest('li') : null;
+          if (this._dockActive && x && x !== this._tabLi) this._deactivateDock();
+        }, true);
+      }
+      const host = document.createElement('div');
+      host.id = 'projectcollab-dock';
+      host.style.cssText = 'position:absolute;left:0;right:0;bottom:0;top:0;z-index:2000;display:none;';
+      ['keydown', 'keyup', 'keypress'].forEach((ev) => host.addEventListener(ev, (e) => e.stopPropagation()));
+      const root = host.attachShadow({ mode: 'open' });
+      root.appendChild(h('style', null, CSS));
+      ul.parentElement.append(host);
+      this.$dockHost = host; this.$dockRoot = root;
+      root.append(this.$panel);
+      this.$panel.classList.add('dock'); this.$panel.classList.remove('hidden');
+      this.$fab.classList.add('hidden');
+      this._docked = true;
+      this._dockLayout(ul);
+      if (wasOpen) this._activateDock();
+      this._ui();
+    }
+    _dockLayout(ul) {
+      try {
+        const root = ul.parentElement;
+        if (getComputedStyle(root).position === 'static') root.style.position = 'relative';
+        root.style.isolation = 'isolate';
+        const top = ul.getBoundingClientRect().bottom - root.getBoundingClientRect().top;
+        this.$dockHost.style.top = Math.max(0, Math.round(top)) + 'px';
+        if (this._dockActive) {
+          const cur = this._tabItems(ul).find((x) => x.getAttribute('aria-selected') === 'true');
+          if (cur && this._prevSel && cur !== this._prevSel.el) this._deactivateDock(true); // el editor cambió de pestaña por su cuenta
+        }
+      } catch (_) { /* ignore */ }
+    }
+    _activateDock() {
+      if (!this._tabLi || !this.$dockHost) return;
+      const ul = this._tabLi.parentNode;
+      if (!this._dockActive) {
+        const sel = this._tabItems(ul).find((x) => x.getAttribute('aria-selected') === 'true');
+        const selCls = sel ? sel.className : this._unCls;
+        if (sel) { this._prevSel = { el: sel, cls: sel.className }; sel.className = this._unCls; }
+        this._tabLi.className = selCls; this._tabLi.setAttribute('aria-selected', 'true');
+        this._dockActive = true;
+        this.$dockHost.style.display = 'block';
+      }
+      this._dockLayout(ul);
+      this.unread = this.activeTab === 'chat' ? 0 : this.unread;
+      this._ui();
+    }
+    _deactivateDock(skipRestore) {
+      if (!this._dockActive) return;
+      this._dockActive = false;
+      this.$dockHost.style.display = 'none';
+      if (this._tabLi) { this._tabLi.className = this._unCls; this._tabLi.setAttribute('aria-selected', 'false'); }
+      if (!skipRestore && this._prevSel && this._prevSel.el.isConnected) this._prevSel.el.className = this._prevSel.cls;
+      this._prevSel = null;
+      this._ui();
+    }
+    _pointInDock(cx, cy) {
+      try { const r = this.$dockHost.getBoundingClientRect(); return cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom; } catch (_) { return false; }
+    }
 
     _ui() {
       if (this._uiT) return;
@@ -544,6 +703,11 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       const showUnread = this.unread > 0 && !(this._panelOpen() && this.activeTab === 'chat');
       this.$badge.classList.toggle('hidden', !showUnread); this.$badge.textContent = String(this.unread);
       this.$tabBtns.chat._dot.classList.toggle('hidden', !(this.unread > 0 && this.activeTab !== 'chat'));
+      if (this._tabBadge) {
+        const show = this.unread > 0 && !(this._dockActive && this.activeTab === 'chat');
+        this._tabBadge.style.display = show ? 'inline-block' : 'none';
+        this._tabBadge.textContent = String(this.unread);
+      }
       // progreso
       if (this.progress) {
         const p = this.progress; const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
@@ -731,6 +895,7 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       if (m) {
         m.last = Date.now();
         if (env.n && m.name !== env.n) { m.name = String(env.n).slice(0, 24); if (this.mode === 'host') this._broadcastRoster(); }
+        if (env.st) this._setMemberStyle(m, env.st);
       }
       if (env.f === this.room.hostUid) this._hostHeard();
       const fromHost = env.f === this.room.hostUid;
@@ -813,14 +978,16 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       this._sendJoin(false);
       this._tab('room');
     }
-    _sendJoin(rejoin) { this._sendEnv('join', { rj: rejoin ? this.lastSeq : -1 }); }
+    _sendJoin(rejoin) { this._sendEnv('join', { rj: rejoin ? this.lastSeq : -1, st: this._styleMsg() }); }
 
     async _hJoin(env) {
       if (this.mode !== 'host') return;
       const uid = env.f;
       const known = this.members.has(uid);
       const rj = typeof env.rj === 'number' ? env.rj : -1;
-      this.members.set(uid, { uid, name: String(env.n || 'Usuario').slice(0, 24), color: colorFor(uid), last: Date.now(), tg: '', host: false });
+      const mm = { uid, name: String(env.n || 'Usuario').slice(0, 24), color: colorFor(uid), last: Date.now(), tg: '', host: false };
+      this.members.set(uid, mm);
+      if (env.st) this._setMemberStyle(mm, env.st);
       if (!this.lastCid.has(uid)) this.lastCid.set(uid, new Set());
       if (!known) this._sysMsg(`${env.n} ${rj >= 0 ? 'se reconectó' : 'se unió a la sala'}`, 'join');
       this._broadcastRoster();
@@ -843,7 +1010,7 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
         this._sendEnv('welcome', { to: uid, rn: this.room.name, roster: this._rosterList(), snap, seq: snap.seq, chat });
       } catch (e) {
         this._err(e, 'No pude preparar el proyecto para ' + env.n);
-        this._sendEnv('kick', { to: uid, why: 'El anfitrión no pudo preparar el proyecto.' });
+        this._sendEnv('kick', { to: uid, nb: 1, why: 'El anfitrión no pudo preparar el proyecto.' });
         this.members.delete(uid); this._broadcastRoster();
       }
     }
@@ -884,7 +1051,12 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       const prev = this.members; const next = new Map();
       for (const r of list) {
         const uid = String(r.u); const old = prev.get(uid);
-        next.set(uid, { uid, name: String(r.n || '?').slice(0, 24), color: colorFor(uid), last: old ? old.last : Date.now(), tg: old ? old.tg : '', host: uid === this.room.hostUid, curAt: old ? old.curAt : 0 });
+        next.set(uid, {
+          uid, name: String(r.n || '?').slice(0, 24),
+          color: uid === this.me.uid ? this.me.color : (old ? old.color : colorFor(uid)),
+          style: old ? old.style : undefined, sig: old ? old.sig : undefined, cur: old ? old.cur : undefined,
+          last: old ? old.last : Date.now(), tg: old ? old.tg : '', host: uid === this.room.hostUid, curAt: old ? old.curAt : 0
+        });
       }
       this.members = next;
       for (const [uid, m] of next) if (!prev.has(uid) && uid !== this.me.uid && this.ready) this._sysMsg(`${m.name} se unió a la sala`, 'join');
@@ -918,19 +1090,22 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
     async _hClose() {
       this._sysMsg('El anfitrión cerró la sala', 'leave');
       this._exitRoomState();
-      const again = await this._modal('Sala cerrada', 'El anfitrión cerró la sala. Conservas tu copia del proyecto en este editor. ¿Quieres reiniciar el editor ahora?',
-        [{ label: 'Seguir aquí', value: false }, { label: 'Reiniciar editor', value: true, cls: 'primary' }]);
-      if (again) this._reload();
+      const blank = await this._modal('Sala cerrada', 'El anfitrión cerró la sala. No hace falta reiniciar la página: ¿conservas tu copia del proyecto o empiezas en blanco?',
+        [{ label: 'Empezar en blanco', value: true }, { label: 'Conservar mi copia', value: false, cls: 'primary' }]);
+      if (blank) await this._loadBlank();
     }
     async _hKick(env) {
       this._exitRoomState();
-      this._toast(env.why || 'Fuiste expulsado de la sala', 'err');
+      const why = String(env.why || 'Fuiste expulsado de la sala.').slice(0, 120);
+      if (env.nb) { this._toast(why, 'err'); return; }
+      this._toast(why + ' Tu proyecto se borró y el editor se reinició.', 'err');
+      await this._loadBlank();
     }
     _exitRoomState() {
       this.mode = 'lobby'; this.room = null; this.members = new Map(); this.ready = false;
       this.seq = 0; this.lastSeq = -1; this.opLog = []; this.snap = null;
       this.pending.clear(); this.lastCid.clear(); this._applyQ = []; this._early = []; this._upQ = [];
-      this.hostOnline = true; this._joinWait = null; this.progress = null;
+      this.hostOnline = true; this._joinWait = null; this.progress = null; this._holdOps = [];
       this._clearCursors();
       this._tab('lobby');
     }
@@ -938,14 +1113,13 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
     async leaveRoom() {
       if (this.mode === 'lobby') return;
       const host = this.mode === 'host';
-      const ok = await this._confirm(host ? 'Cerrar la sala' : 'Salir de la sala',
-        (host ? 'Cerrarás la sala para todos y ' : '') + 'el editor se reiniciará al salir. Guarda antes tu copia si quieres conservarla (Archivo → Guardar en tu computadora).',
-        host ? 'Cerrar y reiniciar' : 'Salir y reiniciar', true);
-      if (!ok) return;
+      const choice = await this._modal(host ? 'Cerrar la sala' : 'Salir de la sala',
+        (host ? 'La sala se cerrará para todos. ' : '') + 'No hace falta reiniciar la página. ¿Qué hacemos con el proyecto de este editor?',
+        [{ label: 'Cancelar', value: null }, { label: 'Dejarlo en blanco', value: 'blank' }, { label: 'Conservar mi copia', value: 'keep', cls: 'primary' }]);
+      if (!choice || this.mode === 'lobby') return;
       this._sendEnv(host ? 'close' : 'leave', {});
-      const ws = this.ws;
       this._exitRoomState();
-      setTimeout(() => { this._manualClose = true; this._wantConn = false; try { ws && ws.close(); } catch (_) { /* ignore */ } this._reload(); }, 250);
+      if (choice === 'blank') await this._loadBlank();
     }
 
     async kick(uid) {
@@ -985,9 +1159,10 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
     /* ============================ temporizador ============================ */
     _tick() {
       this._t++;
+      this._ensureDock();
       const now = Date.now();
       if (this.room && this.wsState === 'open' && this._t % 2 === 0 && (this.mode === 'host' || this.mode === 'guest')) {
-        this._sendEnv('hb', { tg: this._editingName(), seq: this.mode === 'host' ? this.seq : undefined }, { drop: true });
+        this._sendEnv('hb', { tg: this._editingName(), seq: this.mode === 'host' ? this.seq : undefined, st: this._styleMsg() }, { drop: true });
       }
       if (this._t % 4 === 0) this._announce();
       for (const [k, v] of this.lobby) if (now - v.ts > 14000) this.lobby.delete(k);
@@ -1029,24 +1204,191 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
     }
 
     /* ============================ cursores ============================ */
+    _cleanStyle(s) {
+      s = s || {};
+      const c = typeof s.c === 'string' && HEX.test(s.c) ? s.c.toLowerCase() : '';
+      const sh = SHAPE_NAMES.includes(s.sh) ? s.sh : 'arrow';
+      let sz = Number(s.sz); if (!(sz >= 0.7 && sz <= 2)) sz = 1; sz = Math.round(sz * 10) / 10;
+      const em = typeof s.em === 'string' ? Array.from(s.em.trim()).slice(0, 2).join('') : '';
+      return { c, sh, sz, em };
+    }
+    _styleMsg() { return this.cfg.cur; }
+    _setMemberStyle(m, st) {
+      const s = this._cleanStyle(st); const sig = JSON.stringify(s);
+      if (m.sig === sig) return;
+      m.sig = sig; m.style = s; m.color = s.c || colorFor(m.uid);
+      this._ui();
+    }
+    _setMyStyle(patch) {
+      this.cfg.cur = this._cleanStyle(Object.assign({}, this.cfg.cur, patch));
+      this._saveCfg();
+      this.me.color = this.cfg.cur.c || colorFor(this.me.uid);
+      const m = this.members.get(this.me.uid);
+      if (m) { m.color = this.me.color; m.style = this.cfg.cur; m.sig = JSON.stringify(this.cfg.cur); }
+      clearTimeout(this._stT);
+      this._stT = setTimeout(() => {
+        if ((this.mode === 'host' || this.mode === 'guest') && this.wsState === 'open') {
+          this._sendEnv('hb', { tg: this._editingName(), seq: this.mode === 'host' ? this.seq : undefined, st: this._styleMsg() }, { drop: true });
+        }
+      }, 150);
+      this._ui();
+    }
+    _buildCursorTab() {
+      const prev = h('div', { class: 'prev' });
+      const swBtns = []; const shpBtns = [];
+      const sw = h('div', { class: 'row wrap', style: 'gap:7px' });
+      for (const c of COLORS) {
+        const b = h('span', { class: 'swatch', style: 'background:' + c, title: c, onclick: () => this._setMyStyle({ c }) });
+        swBtns.push([c, b]); sw.append(b);
+      }
+      const picker = h('input', { type: 'color', value: '#0ea5e9', title: 'Elegir otro color', style: 'width:30px;height:26px;padding:0;border:0;background:none;cursor:pointer' });
+      picker.addEventListener('input', () => this._setMyStyle({ c: picker.value }));
+      sw.append(picker, h('button', { class: 'btn sm', title: 'Un color distinto para cada persona', onclick: () => this._setMyStyle({ c: '' }) }, 'Auto'));
+      const emo = h('input', { type: 'text', maxlength: '4', placeholder: 'Emoji (reemplaza la forma)' });
+      emo.addEventListener('input', () => this._setMyStyle({ em: emo.value }));
+      const shp = h('div', { class: 'row wrap' });
+      for (const n of SHAPE_NAMES) {
+        const b = h('button', { class: 'btn sm shp', title: SHAPE_LABELS[n], onclick: () => { emo.value = ''; this._setMyStyle({ sh: n, em: '' }); } });
+        b.innerHTML = shapeSvg(n, '#e5e7eb', 18);
+        shpBtns.push([n, b]); shp.append(b);
+      }
+      const size = h('input', { type: 'range', min: '0.7', max: '2', step: '0.1', value: String(this.cfg.cur.sz), style: 'width:100%' });
+      size.addEventListener('input', () => this._setMyStyle({ sz: +size.value }));
+      const chk = (key, label) => {
+        const i = h('input', { type: 'checkbox' }); i.checked = !!this.cfg[key];
+        i.addEventListener('change', () => { this.cfg[key] = i.checked; this._saveCfg(); if (key === 'cursors' && !i.checked) this._clearCursors(); });
+        return h('label', { class: 'chk' }, i, label);
+      };
+      const el = h('div', { class: 'pane hidden' },
+        this._card('Así te ven los demás', prev, h('div', { class: 'muted' }, 'Tu cursor se actualiza al instante para todos en la sala.')),
+        this._card('Color', sw),
+        this._card('Forma', shp, h('div', { style: 'margin-top:8px' }, emo)),
+        this._card('Tamaño', size),
+        this._card('Ajustes', chk('cursors', 'Ver los cursores de los demás'), chk('toasts', 'Avisos de entrada y salida'), chk('syncProps', 'Sincronizar posición y tamaño de sprites')));
+      const update = () => {
+        const s = this.cfg.cur; const col = s.c || colorFor(this.me.uid);
+        prev.textContent = '';
+        prev.append(h('div', { class: 'cur', style: 'position:absolute;left:46px;top:30px;transition:none' }, makeIcon(s, col), h('div', { class: 'lab', style: 'background:' + col }, this.me.name)));
+        for (const [c, b] of swBtns) b.classList.toggle('on', s.c === c);
+        for (const [n, b] of shpBtns) b.classList.toggle('primary', !s.em && s.sh === n);
+        const act = emo.getRootNode().activeElement;
+        if (act !== emo && emo.value !== s.em) emo.value = s.em;
+        if (act !== size) size.value = String(s.sz);
+        if (s.c && act !== picker) picker.value = s.c;
+      };
+      return { el, update };
+    }
+
     _bindGlobal() {
-      window.addEventListener('pointermove', (e) => {
-        if (!this.room || !this.cfg.cursors) return;
-        // Sobre el editor de bloques: coordenadas DEL ESPACIO DE TRABAJO (igual para todos aunque cada uno
-        // tenga otro scroll, zoom o tamaño de ventana). Fuera del editor: fracción de la ventana.
-        const p = this._wsPoint(e.clientX, e.clientY);
-        this._curOut = p ? { w: 1, x: p.x, y: p.y } : { w: 0, x: e.clientX / Math.max(1, window.innerWidth), y: e.clientY / Math.max(1, window.innerHeight) };
-      }, { capture: true, passive: true });
-      this._curTimer = setInterval(() => {
-        for (const uid of this._cursors.keys()) this._placeCursor(uid); // seguir tu propio scroll/zoom
-        if (!this._curOut || this.wsState !== 'open' || !this.room || !(this.mode === 'host' || this.ready)) return;
-        const c = this._curOut; this._curOut = null;
-        this._sendEnv('cur', { w: c.w, x: r3(c.x), y: r3(c.y), tg: this._editingName() }, { drop: true });
-      }, 70);
+      const on = () => this.room && this.cfg.cursors;
+      const set = (e, down) => {
+        const P = this._ptr || (this._ptr = { cx: 0, cy: 0, down: false, downAt: 0 });
+        if (e.type !== 'pointercancel') { P.cx = e.clientX; P.cy = e.clientY; }
+        if (down === true) { P.down = true; P.downAt = Date.now(); } else if (down === false) P.down = false;
+        this._ptrDirty = true;
+      };
+      const opt = { capture: true, passive: true };
+      window.addEventListener('pointermove', (e) => { if (on()) set(e); }, opt);
+      window.addEventListener('pointerdown', (e) => { if (on()) set(e, true); }, opt);
+      const up = (e) => { if (on() && this._ptr) set(e, false); };
+      window.addEventListener('pointerup', up, opt);
+      window.addEventListener('pointercancel', up, opt);
+      window.addEventListener('blur', () => { if (this._ptr && this._ptr.down) { this._ptr.down = false; this._ptrDirty = true; } });
+      this._curTimer = setInterval(() => this._curTick(), 70);
+      this._dragAnimT = setInterval(() => this._animDrags(), 16);
       window.addEventListener('pagehide', () => {
         if (this.mode !== 'lobby' && this.wsState === 'open') this._sendEnv(this.mode === 'host' ? 'close' : 'leave', {});
       });
     }
+    _curTick() {
+      this._flushHold();
+      const now = Date.now();
+      for (const [uid, c] of this._cursors) {
+        const m = this.members.get(uid);
+        if (m && m.cur && m.cur.dg && now - (m.curAt || 0) > 1500) m.cur.dg = null; // soltó el bloque y no llegó más
+        this._placeCursor(uid); // seguir tu propio scroll/zoom
+      }
+      const P = this._ptr;
+      if (!P || !this.room || !this.cfg.cursors || this.wsState !== 'open' || !(this.mode === 'host' || this.ready)) return;
+      const dg = this._dragInfo();
+      const d = (P.down || (P.downAt && now - P.downAt < 200)) ? 1 : 0;
+      const need = this._ptrDirty || dg || this._hadDg || d !== this._lastD;
+      this._hadDg = !!dg; this._lastD = d;
+      if (!need) return;
+      this._ptrDirty = false;
+      if (this._dockActive && this._pointInDock(P.cx, P.cy)) return; // dentro de nuestra propia pestaña no se comparte
+      const fp = this._flyPoint(P.cx, P.cy);
+      const p = fp ? null : this._wsPoint(P.cx, P.cy);
+      const msg = fp ? { w: 2, x: r3(fp.x), y: r3(fp.y) } : p ? { w: 1, x: r3(p.x), y: r3(p.y) } : { w: 0, x: r3(P.cx / Math.max(1, window.innerWidth)), y: r3(P.cy / Math.max(1, window.innerHeight)) };
+      msg.tg = this._editingName();
+      if (d) msg.d = 1;
+      if (dg) msg.dg = { id: dg.id, x: r3(dg.xy.x), y: r3(dg.xy.y) };
+      this._sendEnv('cur', msg, { drop: true });
+    }
+    // Bloque que estás arrastrando ahora mismo (para mostrarle un «fantasma» a los demás).
+    _dragInfo() {
+      try {
+        if (this._dockActive) return null;
+        const B = this._blockly; const ws = B && B.getMainWorkspace && B.getMainWorkspace();
+        if (!ws || !ws.isDragging || !ws.isDragging()) return null;
+        const g = ws.currentGesture_;
+        if (g && g.isDraggingBlock_ === false) return null;
+        const sel = B.selected;
+        if (!sel || !sel.getHeightWidth || !sel.getRelativeToSurfaceXY) return null;
+        if (typeof sel.id !== 'string') return null;
+        return { id: sel.id, xy: sel.getRelativeToSurfaceXY() };
+      } catch (_) { return null; }
+    }
+    // Mueve el bloque REAL que otra persona está arrastrando (sin eventos, sin clones): se ve el bloque deslizarse.
+    _animDrags() {
+      if (this.applyingRemote || !this.room) return;
+      let any = false;
+      for (const m of this.members.values()) if (m.cur && m.cur.dg && m.uid !== this.me.uid) { any = true; break; }
+      if (!any || this._wsDragging()) return;
+      const B = this._blockly; const ws = B && B.getMainWorkspace && B.getMainWorkspace();
+      if (!ws || !B.Events || typeof ws.getBlockById !== 'function') return;
+      for (const m of this.members.values()) {
+        const dg = m.cur && m.cur.dg;
+        if (!dg || m.uid === this.me.uid || (m.tg || '') !== this._editingName()) continue;
+        try {
+          const b = ws.getBlockById(dg.id);
+          if (!b || b.getParent()) continue; // si ya está pegado a otro bloque, manda el cambio real
+          const xy = b.getRelativeToSurfaceXY();
+          const dx = dg.x - xy.x; const dy = dg.y - xy.y;
+          if (Math.abs(dx) < 0.4 && Math.abs(dy) < 0.4) continue;
+          const sx = ws.scrollX; const sy = ws.scrollY;
+          B.Events.disable();
+          try { b.moveBy(dx * 0.45, dy * 0.45); } finally { B.Events.enable(); }
+          this._restoreView(ws, sx, sy);
+        } catch (_) { /* ignore */ }
+      }
+    }
+    // Si un cambio ajeno movió tu cámara (scroll), se devuelve donde estaba.
+    _restoreView(ws, sx, sy) {
+      try { if ((ws.scrollX !== sx || ws.scrollY !== sy) && typeof ws.scroll === 'function') ws.scroll(sx, sy); } catch (_) { /* ignore */ }
+    }
+    _wsDragging() {
+      try { const B = this._blockly; const ws = B && B.getMainWorkspace && B.getMainWorkspace(); return !!(ws && ws.isDragging && ws.isDragging()); } catch (_) { return false; }
+    }
+    async _waitDrag(max) {
+      const t0 = Date.now();
+      while (this._wsDragging() && Date.now() - t0 < max) await sleep(120);
+    }
+    // Suelta los cambios retenidos cuando terminó el arrastre (y descarta «aparece y se borra» = arrastrar al menú y soltar).
+    _flushHold() {
+      if (!this._holdOps.length) return;
+      if (this._wsDragging() && Date.now() - this._holdAt < 20000) return;
+      let ops = this._holdOps.splice(0);
+      if (!this._inRoomReady()) return;
+      const made = new Set(ops.filter((o) => o.ev.type === 'create').map((o) => o.ev.blockId));
+      const gone = new Set(ops.filter((o) => o.ev.type === 'delete' && made.has(o.ev.blockId)).map((o) => o.ev.blockId));
+      if (gone.size) ops = ops.filter((o) => !gone.has(o.ev.blockId));
+      for (const op of ops) this._queueUp(op);
+    }
+    _fetchBlockly() {
+      try { if (!this._blockly && Scratch.gui && Scratch.gui.getBlockly) Scratch.gui.getBlockly().then((b) => { this._blockly = b; }).catch(() => {}); } catch (_) { /* ignore */ }
+    }
+
     _onCur(env) {
       if (!this.cfg.cursors || typeof env.x !== 'number' || typeof env.y !== 'number') return;
       const m = this.members.get(env.f);
@@ -1054,16 +1396,46 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       m.curAt = Date.now(); m.tg = String(env.tg || '').slice(0, 40);
       let c = this._cursors.get(env.f);
       if (!c) {
-        const lab = h('div', { class: 'lab', style: `background:${m.color}` });
-        const el = h('div', { class: 'cur' }, lab);
-        el.insertAdjacentHTML('afterbegin', cursorSvg(m.color));
+        const lab = h('div', { class: 'lab' });
+        const ghost = h('div', { class: 'ghost hidden' });
+        const ic = h('div', { class: 'ic' });
+        const el = h('div', { class: 'cur' }, ghost, ic, lab);
         this.$cursors.append(el);
-        c = { el, lab }; this._cursors.set(env.f, c);
+        c = { el, lab, ghost, ic, sig: null, gt: '' }; this._cursors.set(env.f, c);
       }
+      if (c.sig !== (m.sig || '')) {
+        const ic = makeIcon(m.style || DEFAULT_STYLE, m.color);
+        c.ic.replaceWith(ic); c.ic = ic; c.sig = m.sig || '';
+        c.lab.style.left = Math.round(14 * ((m.style && m.style.sz) || 1)) + 'px'; c.lab.style.top = c.lab.style.left;
+      }
+      c.lab.style.background = m.color;
       c.lab.textContent = m.name + (m.tg ? ' · ' + m.tg : '');
-      m.cur = { w: env.w ? 1 : 0, x: env.x, y: env.y };
+      c.el.classList.toggle('down', !!env.d);
+      let dg = null;
+      const g = env.dg;
+      if (g && typeof g.id === 'string' && g.id.length < 80 && isFinite(g.x) && isFinite(g.y) && typeof g.x === 'number' && typeof g.y === 'number') dg = { id: g.id, x: g.x, y: g.y };
+      m.cur = { w: env.w === 2 ? 2 : (env.w ? 1 : 0), x: env.x, y: env.y, dg };
       this._placeCursor(env.f);
       c.el.style.opacity = '1';
+    }
+    _flyGeom() {
+      try {
+        const B = this._blockly; const ws = B && B.getMainWorkspace && B.getMainWorkspace();
+        const fl = ws && ((ws.getFlyout && ws.getFlyout()) || ws.flyout_ || (ws.getToolbox && ws.getToolbox() && ws.getToolbox().flyout_));
+        if (!fl || (fl.isVisible && !fl.isVisible())) return null;
+        const fws = fl.getWorkspace ? fl.getWorkspace() : fl.workspace_;
+        const bg = fl.svgBackground_;
+        if (!fws || !bg) return null;
+        const fr = bg.getBoundingClientRect();
+        if (!fr || !fr.width || !fr.height) return null;
+        return { fr, sy: +fws.scrollY || 0, k: +fws.scale || 1 };
+      } catch (_) { return null; }
+    }
+    _flyPoint(cx, cy) {
+      if (this._dockActive) return null;
+      const f = this._flyGeom();
+      if (!f || cx < f.fr.left || cx > f.fr.right || cy < f.fr.top || cy > f.fr.bottom) return null;
+      return { x: cx - f.fr.left, y: (cy - f.fr.top - f.sy) / f.k };
     }
     _wsGeom() {
       try {
@@ -1079,25 +1451,91 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       if (!g || cx < g.r.left || cx > g.r.right || cy < g.r.top || cy > g.r.bottom) return null;
       return { x: (cx - g.r.left - g.sx) / g.k, y: (cy - g.r.top - g.sy) / g.k };
     }
-    // Coloca el cursor de otra persona. Si estaba sobre el editor de bloques, se proyecta con TU scroll/zoom;
-    // si edita otro sprite, su posición no tiene sentido aquí y se oculta (el nombre del sprite va en la lista).
+    // Coloca el cursor de otra persona. Sobre el editor de bloques se proyecta con TU scroll/zoom; si está
+    // fuera de tu vista se queda en el borde (más tenue) en vez de «atascarse» sin explicación.
     _placeCursor(uid) {
       const m = this.members.get(uid); const c = this._cursors.get(uid);
       if (!m || !c || !m.cur) return;
-      let px; let py;
-      if (m.cur.w) {
+      let px; let py; let edge = false; let k = 1;
+      if (m.cur.w === 2) {
+        const f = this._flyGeom();
+        if (this._dockActive || !f) { c.el.style.visibility = 'hidden'; return; }
+        const rx = f.fr.left + m.cur.x; const ry = f.fr.top + f.sy + m.cur.y * f.k;
+        px = Math.max(f.fr.left, Math.min(f.fr.right - 4, rx)); py = Math.max(f.fr.top, Math.min(f.fr.bottom - 4, ry));
+        edge = Math.abs(px - rx) > 1 || Math.abs(py - ry) > 1;
+      } else if (m.cur.w) {
         const g = this._wsGeom();
-        if (!g || (m.tg || '') !== this._editingName()) { c.el.style.visibility = 'hidden'; return; }
-        px = Math.max(g.r.left, Math.min(g.r.right - 4, g.r.left + g.sx + m.cur.x * g.k));
-        py = Math.max(g.r.top, Math.min(g.r.bottom - 4, g.r.top + g.sy + m.cur.y * g.k));
+        if (this._dockActive || !g || (m.tg || '') !== this._editingName()) { c.el.style.visibility = 'hidden'; return; }
+        k = g.k;
+        const rx = g.r.left + g.sx + m.cur.x * k; const ry = g.r.top + g.sy + m.cur.y * k;
+        px = Math.max(g.r.left, Math.min(g.r.right - 4, rx)); py = Math.max(g.r.top, Math.min(g.r.bottom - 4, ry));
+        edge = Math.abs(px - rx) > 1 || Math.abs(py - ry) > 1;
       } else {
         px = Math.max(0, Math.min(1, m.cur.x)) * window.innerWidth; py = Math.max(0, Math.min(1, m.cur.y)) * window.innerHeight;
       }
       c.el.style.visibility = '';
+      c.el.classList.toggle('edge', edge);
       c.el.style.transform = `translate(${px}px,${py}px)`;
+      c.ghost.classList.add('hidden');
     }
     _removeCursor(uid) { const c = this._cursors.get(uid); if (c) { c.el.remove(); this._cursors.delete(uid); } }
     _clearCursors() { for (const c of this._cursors.values()) c.el.remove(); this._cursors.clear(); }
+
+    /* ========== cargar proyectos: solo el creador de la sala ========== */
+    _installLoadLock() {
+      const vm = Scratch.vm;
+      if (!vm || vm.__projectCollabLock) return;
+      const orig = vm.loadProject; const self = this;
+      this._origLoad = orig;
+      vm.loadProject = function (...args) {
+        if (self._allowLoad > 0) return orig.apply(this, args);
+        if (self.mode === 'guest' || self.mode === 'joining') {
+          self._toast('Solo el creador de la sala puede cargar o crear proyectos.', 'err');
+          return Promise.resolve();
+        }
+        const host = self.mode === 'host' && self.ready;
+        if (host) self.loading = true;
+        let p;
+        try { p = orig.apply(this, args); } catch (e) { if (host) self.loading = false; throw e; }
+        if (host) {
+          Promise.resolve(p).then(() => {
+            self._quietUntil = Date.now() + 800;
+            setTimeout(() => { self.loading = false; self._hostReplaced(); }, 300);
+          }, () => { self.loading = false; });
+        }
+        return p;
+      };
+      vm.__projectCollabLock = true;
+    }
+    async _rawLoad(buf) {
+      this._allowLoad++;
+      try { return await (this._origLoad ? this._origLoad.call(Scratch.vm, buf) : Scratch.vm.loadProject(buf)); }
+      finally { this._allowLoad--; }
+    }
+    // El anfitrión cargó/creó otro proyecto: se manda completo a todos.
+    _hostReplaced() {
+      if (this.mode !== 'host' || !this.ready) return;
+      this.lastStructSig = null; this._lastProps = {};
+      this._checkStruct();
+    }
+    // Proyecto vacío (solo el escenario) sin recargar la página.
+    async _loadBlank() {
+      try {
+        const id = 'cd21514d0531fdffb22204e0ec5ed84a';
+        const proj = {
+          targets: [{ isStage: true, name: 'Stage', variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0,
+            costumes: [{ name: 'fondo1', dataFormat: 'svg', assetId: id, md5ext: id + '.svg', rotationCenterX: 240, rotationCenterY: 180 }],
+            sounds: [], volume: 100, layerOrder: 0, tempo: 60, videoTransparency: 50, videoState: 'on', textToSpeechLanguage: null }],
+          monitors: [], extensions: [], meta: { semver: '3.0.0', vm: '0.2.0', agent: '' }
+        };
+        const svg = '<svg version="1.1" width="2" height="2" viewBox="-1 -1 2 2" xmlns="http://www.w3.org/2000/svg"></svg>';
+        const zip = makeZip([{ name: 'project.json', data: enc(JSON.stringify(proj)) }, { name: id + '.svg', data: enc(svg) }]);
+        this.loading = true;
+        try { await this._rawLoad(zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength)); }
+        finally { setTimeout(() => { this.loading = false; }, 250); }
+        this.lastStructSig = this._structSig(); this._lastProps = {};
+      } catch (e) { this._err(e, 'No pude crear un proyecto en blanco'); }
+    }
 
     /* ===================== YYF (archivos pesados) ===================== */
     async _yyfUpload(data, filename) {
@@ -1226,7 +1664,7 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
         const prev = this._editingName();
         this.loading = true;
         try {
-          await vm.loadProject(zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength));
+          await this._rawLoad(zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength));
           this._quietUntil = Date.now() + 500;
         } finally { setTimeout(() => { this.loading = false; }, 250); }
         try {
@@ -1306,7 +1744,10 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       if (Date.now() < this._quietUntil && (e.type === 'create' || e.type === 'delete' || e.type.startsWith('var_'))) return;
       // 2) Un evento que no cambia nada (el proyecto ya está así) no es un cambio.
       if (this._isNoop(t, blocks, e)) return;
-      this._queueUp({ k: 'ev', tn: targetKey(t), ev: serializeEvent(e) });
+      const op = { k: 'ev', tn: targetKey(t), ev: serializeEvent(e) };
+      // Mientras arrastras un bloque NO se envía nada: los demás ven un «fantasma» que sigue tu cursor,
+      // y el bloque real aparece una sola vez, ya soltado en su sitio.
+      this._queueUp(op);
     }
     _isNoop(t, blocks, e) {
       const get = (id) => (typeof blocks.getBlock === 'function' ? blocks.getBlock(id) : (blocks._blocks || {})[id]);
@@ -1523,7 +1964,7 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       if (this._needRefresh) { this._needRefresh = false; this._scheduleRefresh(); }
     }
     async _applyOp(op) {
-      if (op.k === 'ev') this._applyEv(op);
+      if (op.k === 'ev') await this._applyEv(op);
       else if (op.k === 'pr') this._applyProps(op);
       else if (op.k === 'st') { await this._waitUiIdle(3000); await this._applyBundle(op.man); }
       else if (op.k === 'big') {
@@ -1538,20 +1979,91 @@ label.chk{display:flex;gap:6px;align-items:center;font-size:12.5px;margin:6px 0;
       this._missAt = now;
       if (++this._miss >= 3 && this.mode === 'guest') { this._miss = 0; this._requestSync(true); this.resyncMe(); }
     }
-    _applyEv(op) {
+    async _applyEv(op) {
       const vm = Scratch.vm;
       if (!op.ev || typeof op.ev !== 'object' || !SYNC_EVENTS.has(op.ev.type)) return;
-      const t = this._findTarget(op.tn);
+      let t = this._findTarget(op.tn);
       if (!t) { this._noteMiss(); return; }
       const ev = Object.assign({}, op.ev);
-      if (typeof ev.xml === 'string') ev.xml = { outerHTML: ev.xml };
+      const isVar = ev.type.startsWith('var_');
+      if (!isVar && vm.editingTarget === t) {
+        await this._waitDrag(15000); // no tocar el editor mientras tú arrastras un bloque
+        t = this._findTarget(op.tn);
+        if (!t) { this._noteMiss(); return; }
+      }
+      const visible = vm.editingTarget === t;
+      let direct = false;
       this.applyingRemote = true;
       try {
-        if (ev.type === 'var_create' || ev.type === 'var_rename' || ev.type === 'var_delete') this._applyVarEv(t, ev);
-        else t.blocks.blocklyListen(ev);
+        if (isVar) this._applyVarEv(t, ev);
+        else {
+          const forVm = typeof ev.xml === 'string' ? Object.assign({}, ev, { xml: { outerHTML: ev.xml } }) : ev;
+          t.blocks.blocklyListen(forVm);
+          if (visible) direct = this._applyWs(ev); // se aplica directo al espacio de trabajo: sin recargarlo (nada parpadea)
+        }
       } finally { this.applyingRemote = false; }
       try { vm.runtime.emitProjectChanged(); } catch (_) { /* ignore */ }
-      if (vm.editingTarget === t) this._needRefresh = true;
+      if (visible && !direct) this._needRefresh = true; // solo si no se pudo aplicar directo
+    }
+    // Aplica el cambio directamente al espacio de trabajo visible, con los eventos de Blockly desactivados (sin ecos).
+    _applyWs(ev) {
+      const B = this._blockly;
+      try {
+        const ws = B && B.getMainWorkspace && B.getMainWorkspace();
+        if (!ws || !B.Events || !B.Xml || typeof ws.getBlockById !== 'function') return false;
+        let ok = false;
+        const sx = ws.scrollX; const sy = ws.scrollY;
+        B.Events.disable();
+        try {
+          switch (ev.type) {
+            case 'create': {
+              if (typeof ev.xml !== 'string') break;
+              if (ws.getBlockById(ev.blockId)) { ok = true; break; }
+              const dom = B.Xml.textToDom('<xml xmlns="http://www.w3.org/1999/xhtml">' + ev.xml + '</xml>');
+              B.Xml.domToWorkspace(dom, ws);
+              ok = !!ws.getBlockById(ev.blockId);
+              break;
+            }
+            case 'delete': {
+              const b = ws.getBlockById(ev.blockId);
+              if (b) b.dispose(false);
+              ok = true;
+              break;
+            }
+            case 'move': {
+              const b = ws.getBlockById(ev.blockId);
+              if (!b) break;
+              if (ev.newParentId) {
+                const p = ws.getBlockById(ev.newParentId);
+                if (!p) break;
+                const inp = ev.newInputName ? p.getInput(ev.newInputName) : null;
+                const pc = ev.newInputName ? (inp && inp.connection) : p.nextConnection;
+                const cc = b.outputConnection || b.previousConnection;
+                if (!pc || !cc) break;
+                b.unplug();
+                cc.connect(pc);
+                ok = b.getParent() === p;
+              } else {
+                const c = ev.newCoordinate;
+                if (!c) break;
+                b.unplug();
+                const xy = b.getRelativeToSurfaceXY();
+                b.moveBy(c.x - xy.x, c.y - xy.y);
+                ok = true;
+              }
+              break;
+            }
+            case 'change': {
+              const b = ws.getBlockById(ev.blockId);
+              if (b && ev.element === 'field' && typeof ev.name === 'string') { b.setFieldValue(String(ev.newValue), ev.name); ok = true; }
+              break;
+            }
+            default: break;
+          }
+        } finally { B.Events.enable(); }
+        this._restoreView(ws, sx, sy);
+        return ok;
+      } catch (_) { return false; }
     }
     _applyVarEv(t, ev) {
       const rt = Scratch.vm.runtime; const stage = rt.getTargetForStage();
