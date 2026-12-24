@@ -28,7 +28,7 @@
   const LS_KEY = 'projectcollab.settings.v1';
   const DEFAULTS = {
     name: '',
-    server: 'wss://cloud32.vercel.app/',
+    server: 'wss://cloud32.wisp.uno/',
     yyf: 'https://yyf.mubilop.com',
     cursors: true,
     toasts: true,
