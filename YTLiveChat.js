@@ -1,9 +1,19 @@
+// Dirección del servidor en Vercel
+const SERVER_URL = 'wss://chatyt32.vercel.app/api/ws';
+
+const ICON = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">' +
+  '<rect x="1" y="1" width="38" height="38" rx="9" fill="#FF0000" stroke="#990000" stroke-width="1.5"/>' +
+  '<polygon points="15,11 15,29 29,20" fill="#FFFFFF"/></svg>'
+);
+
 class YouTubeLiveChatExt {
   constructor() {
     this.ws = null;
-    this.messageQueue = []; // La fila de espera para no crashear
+    this.messageQueue = []; // The queue to prevent crashing
     this.queueInterval = null;
     this.reconnectTimeout = null;
+    this.retries = 0;
 
     this.author = '';
     this.message = '';
@@ -11,150 +21,95 @@ class YouTubeLiveChatExt {
     this.isMod = false;
     this.isOwner = false;
 
-    // Estado para la reconexión automática: si el servidor (ahora remoto y
-    // compartido por varios proyectos) se reinicia o se cae un momento, la
-    // extensión se reconecta sola y retoma el mismo video sin que el
-    // proyecto tenga que hacer nada.
     this.connected = false;
     this.currentUrl = '';
     this.currentVideoId = '';
-    this.manualDisconnect = false; // true cuando el usuario pide desconectar a propósito
+    this.manualDisconnect = false;
+    this.status = '';
 
-    // Modo comentario por comentario: si está activo, los comentarios se
-    // quedan en cola hasta que el proyecto pida "siguiente comentario".
     this.manualMode = false;
-    this.totalComments = 0; // contador de comentarios recibidos desde el último "escuchar video ID"
+    this.totalComments = 0;
+    // IDs already received: after a reconnect the server resends recent messages
+    this.seen = new Set();
   }
 
   getInfo() {
+    const str = (defaultValue) => ({ type: Scratch.ArgumentType.STRING, defaultValue });
+    const command = Scratch.BlockType.COMMAND;
+    const reporter = Scratch.BlockType.REPORTER;
     return {
       id: 'ytlivechatws',
-      name: 'YouTube Live Chat',
+      name: 'YTLiveChat',
       color1: '#FF0000',
       color2: '#CC0000',
-      menuIconURI: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCA0MCI+CiAgPHJlY3QgeD0iMSIgeT0iMSIgd2lkdGg9IjM4IiBoZWlnaHQ9IjM4IiByeD0iOSIgZmlsbD0iI0ZGMDAwMCIgc3Ryb2tlPSIjOTkwMDAwIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDxwb2x5Z29uIHBvaW50cz0iMTUsMTEgMTUsMjkgMjksMjAiIGZpbGw9IiNGRkZGRkYiLz4KPC9zdmc+Cg==',
-      blockIconURI: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0MCA0MCI+CiAgPHJlY3QgeD0iMSIgeT0iMSIgd2lkdGg9IjM4IiBoZWlnaHQ9IjM4IiByeD0iOSIgZmlsbD0iI0ZGMDAwMCIgc3Ryb2tlPSIjOTkwMDAwIiBzdHJva2Utd2lkdGg9IjEuNSIvPgogIDxwb2x5Z29uIHBvaW50cz0iMTUsMTEgMTUsMjkgMjksMjAiIGZpbGw9IiNGRkZGRkYiLz4KPC9zdmc+Cg==',
+      menuIconURI: ICON,
+      blockIconURI: ICON,
       blocks: [
-        {
-          opcode: 'connectWS',
-          blockType: Scratch.BlockType.COMMAND,
-          text: 'conectar a [URL]',
-          arguments: {
-            URL: { type: Scratch.ArgumentType.STRING, defaultValue: 'wss://ytchat.wisp.uno' }
-          }
-        },
-        {
-          opcode: 'startLive',
-          blockType: Scratch.BlockType.COMMAND,
-          text: 'escuchar video ID [ID]',
-          arguments: {
-            ID: { type: Scratch.ArgumentType.STRING, defaultValue: 'ID del Live' }
-          }
-        },
-        {
-          opcode: 'onNewComment',
-          blockType: Scratch.BlockType.EVENT, // Usa EVENT, es fundamental para no trabarse
-          text: 'al recibir comentario',
-          isEdgeActivated: false
-        },
-        {
-          opcode: 'getCommentData',
-          blockType: Scratch.BlockType.REPORTER,
-          text: 'obtener [DATO] del comentario',
-          arguments: {
-            DATO: {
-              type: Scratch.ArgumentType.STRING,
-              menu: 'datosMenu'
-            }
-          }
-        },
-        {
-          opcode: 'isConnected',
-          blockType: Scratch.BlockType.BOOLEAN,
-          text: '¿conectado al servidor?'
-        },
-        {
-          opcode: 'disconnectWS',
-          blockType: Scratch.BlockType.COMMAND,
-          text: 'desconectar'
-        },
-        {
-          opcode: 'setManualMode',
-          blockType: Scratch.BlockType.COMMAND,
-          text: 'modo comentario por comentario [ESTADO]',
-          arguments: {
-            ESTADO: { type: Scratch.ArgumentType.STRING, menu: 'estadoMenu', defaultValue: 'activado' }
-          }
-        },
-        {
-          opcode: 'nextComment',
-          blockType: Scratch.BlockType.COMMAND,
-          text: 'siguiente comentario'
-        },
-        {
-          opcode: 'getTotalComments',
-          blockType: Scratch.BlockType.REPORTER,
-          text: 'total de comentarios recibidos'
-        },
-        {
-          opcode: 'getPendingComments',
-          blockType: Scratch.BlockType.REPORTER,
-          text: 'comentarios en espera'
-        }
+        { opcode: 'connectWS', blockType: command, text: 'connect to [URL]', arguments: { URL: str(SERVER_URL) } },
+        { opcode: 'startLive', blockType: command, text: 'listen to video ID [ID]', arguments: { ID: str('Live Video ID') } },
+        { opcode: 'onNewComment', blockType: Scratch.BlockType.EVENT, text: 'when comment received', isEdgeActivated: false },
+        { opcode: 'getCommentData', blockType: reporter, text: 'get comment [DATA]', arguments: { DATA: { type: Scratch.ArgumentType.STRING, menu: 'dataMenu' } } },
+        { opcode: 'isConnected', blockType: Scratch.BlockType.BOOLEAN, text: 'connected to server?' },
+        { opcode: 'disconnectWS', blockType: command, text: 'disconnect' },
+        { opcode: 'setManualMode', blockType: command, text: 'comment-by-comment mode [STATE]', arguments: { STATE: { type: Scratch.ArgumentType.STRING, menu: 'stateMenu', defaultValue: 'enabled' } } },
+        { opcode: 'nextComment', blockType: command, text: 'next comment' },
+        { opcode: 'getTotalComments', blockType: reporter, text: 'total comments received' },
+        { opcode: 'getPendingComments', blockType: reporter, text: 'pending comments' },
+        { opcode: 'getStatus', blockType: reporter, text: 'chat status' }
       ],
       menus: {
-        datosMenu: {
-          acceptReporters: true,
-          items: ['autor', 'mensaje', 'foto de perfil', 'es moderador', 'es creador']
-        },
-        estadoMenu: {
-          acceptReporters: false,
-          items: ['activado', 'desactivado']
-        }
+        dataMenu: { acceptReporters: true, items: ['author', 'message', 'profile picture', 'is moderator', 'is creator'] },
+        stateMenu: { acceptReporters: false, items: ['enabled', 'disabled'] }
       }
     };
   }
 
   connectWS(args) {
+    let url = String(args.URL).trim();
+    // Projects made with the old server keep working
+    if (url.includes('ytchat.wisp.uno')) url = SERVER_URL;
+    url = url.replace(/^http/, 'ws').replace(/(\.vercel\.app)\/?$/, '$1/api/ws');
     this.manualDisconnect = false;
-    this.currentUrl = args.URL;
-    this._abrirConexion();
+    this.currentUrl = url;
+    this.retries = 0;
+    this._openConnection();
   }
 
-  _abrirConexion() {
+  _openConnection() {
     if (this.ws) {
-      this.ws.onclose = null; // evita que el socket viejo dispare otra reconexión al cerrarlo
+      this.ws.onclose = null;
       this.ws.close();
     }
-    if (this.queueInterval) clearInterval(this.queueInterval);
-    if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout);
+    clearInterval(this.queueInterval);
+    clearTimeout(this.reconnectTimeout);
 
-    this.ws = new WebSocket(this.currentUrl);
+    try {
+      this.ws = new WebSocket(this.currentUrl);
+    } catch (e) {
+      this.ws = null;
+      this.status = 'error: invalid server URL';
+      return;
+    }
 
-    // Libera un mensaje cada 50ms hacia los bloques de TurboWarp, salvo que
-    // esté activado el modo "comentario por comentario" (ahí solo avanza
-    // cuando el proyecto llama a "siguiente comentario").
     this.queueInterval = setInterval(() => {
-      if (!this.manualMode) {
-        this._avanzarComentario();
-      }
+      if (!this.manualMode) this._advanceComment();
     }, 50);
 
     this.ws.onopen = () => {
       this.connected = true;
-      console.log('YouTubeLiveChat: conectado');
-
-      // Si ya había un video en curso (por ejemplo, tras una reconexión), lo retomamos solos
-      if (this.currentVideoId) {
-        this.ws.send(JSON.stringify({ action: 'START', videoId: this.currentVideoId }));
-      }
+      this.retries = 0;
+      if (this.currentVideoId) this._sendStart();
     };
 
     this.ws.onmessage = (event) => {
       const payload = JSON.parse(event.data);
-
-      // Simplemente mete el mensaje limpio a la fila
-      if (payload.type === 'COMMENT') {
+      if (payload.type === 'STATUS') {
+        this.status = payload.status;
+      } else if (payload.type === 'COMMENT') {
+        const id = payload.data.id;
+        if (this.seen.has(id)) return;
+        this.seen.add(id);
+        if (this.seen.size > 1000) this.seen.delete(this.seen.values().next().value);
         this.totalComments++;
         this.messageQueue.push(payload.data);
       }
@@ -162,67 +117,62 @@ class YouTubeLiveChatExt {
 
     this.ws.onclose = () => {
       this.connected = false;
-      if (this.queueInterval) clearInterval(this.queueInterval);
-
-      if (this.manualDisconnect) return; // el usuario pidió desconectar, no reintentamos
-
-      // El servidor ahora es remoto y compartido: puede reiniciarse o
-      // cortarse un momento. Reintentamos solos en vez de dejar el
-      // proyecto sin chat para siempre.
-      console.warn('YouTubeLiveChat: conexión perdida, reintentando en 3s...');
-      this.reconnectTimeout = setTimeout(() => this._abrirConexion(), 3000);
+      if (this.manualDisconnect) return;
+      // Vercel closes every connection after 5 minutes: reconnect quickly,
+      // and back off only if the server keeps failing.
+      const delay = Math.min(500 * 2 ** this.retries++, 30000);
+      this.reconnectTimeout = setTimeout(() => this._openConnection(), delay);
     };
   }
 
-  startLive(args) {
-    this.currentVideoId = args.ID;
-    this.totalComments = 0; // arrancamos el conteo de nuevo con cada video
+  _sendStart() {
+    this.ws.send(JSON.stringify({ action: 'START', videoId: this.currentVideoId }));
+  }
+
+  _reset() {
+    this.totalComments = 0;
     this.messageQueue = [];
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({
-        action: 'START',
-        videoId: this.currentVideoId
-      }));
-    } else {
-      console.warn('WebSocket no está conectado todavía; se enviará solo en cuanto conecte.');
-    }
+    this.seen.clear();
+    this.status = '';
+  }
+
+  startLive(args) {
+    this.currentVideoId = String(args.ID).trim();
+    this._reset();
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this._sendStart();
   }
 
   disconnectWS() {
     this.manualDisconnect = true;
-    this.currentVideoId = ''; // "olvida" el video para no retomarlo solo si vuelves a conectar
-    this.totalComments = 0;
-    this.messageQueue = [];
-    if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout);
-    if (this.queueInterval) clearInterval(this.queueInterval);
-
+    this.currentVideoId = '';
+    this._reset();
+    clearTimeout(this.reconnectTimeout);
+    clearInterval(this.queueInterval);
     if (this.ws) {
-      this.ws.onclose = null; // ya nos encargamos nosotros, no dejamos que dispare otra reconexión
+      this.ws.onclose = null;
+      this.ws.onmessage = null;
       this.ws.close();
       this.ws = null;
     }
-
     this.connected = false;
   }
 
   setManualMode(args) {
-    this.manualMode = args.ESTADO === 'activado';
+    this.manualMode = args.STATE === 'enabled';
   }
 
   nextComment() {
-    this._avanzarComentario();
+    this._advanceComment();
   }
 
-  _avanzarComentario() {
+  _advanceComment() {
     if (this.messageQueue.length === 0) return;
-
     const payload = this.messageQueue.shift();
     this.author = payload.author;
     this.message = payload.message;
     this.avatar = payload.avatar;
     this.isMod = payload.isMod;
     this.isOwner = payload.isOwner;
-
     Scratch.vm.runtime.startHats('ytlivechatws_onNewComment');
   }
 
@@ -234,17 +184,21 @@ class YouTubeLiveChatExt {
     return this.messageQueue.length;
   }
 
+  getStatus() {
+    return this.status;
+  }
+
   isConnected() {
     return this.connected;
   }
 
   getCommentData(args) {
-    switch (args.DATO) {
-      case 'autor': return this.author;
-      case 'mensaje': return this.message;
-      case 'foto de perfil': return this.avatar;
-      case 'es moderador': return this.isMod;
-      case 'es creador': return this.isOwner;
+    switch (args.DATA) {
+      case 'author': return this.author;
+      case 'message': return this.message;
+      case 'profile picture': return this.avatar;
+      case 'is moderator': return this.isMod;
+      case 'is creator': return this.isOwner;
       default: return '';
     }
   }
