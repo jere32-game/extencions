@@ -1,6 +1,6 @@
 // Name: Sprite Skin Shaders Pro v7.2 Lock
 // ID: spriteSkinShadersProV6HD
-// Description: Calidad 1x fija, bloqueo síncrono de skin al cambiar disfraz (sin parpadeo en por siempre), precarga y glitch aleatorio real.
+// Description: colocale shader a tu disfras sin que valla a 10 fps
 // License: MIT
 
 (function (Scratch) {
