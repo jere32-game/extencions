@@ -527,7 +527,7 @@
     getInfo() {
       return {
         id: 'spriteSkinShadersProV6HD',
-        name: 'Sprite Shaders v7.2 Lock',
+        name: 'UltraShader',
         color1: '#7c3aed',
         color2: '#4c1d95',
         blocks: [
