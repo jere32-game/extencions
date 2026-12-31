@@ -1,12 +1,7 @@
-﻿// ============================================================
-// TurboWarp Voice Chat Extension - Chat de Voz Múltiple
-// ============================================================
-// Cómo usar:
-//   1. Abre TurboWarp: https://turbowarp.org/editor
-//   2. Haz clic en "Extensiones" → "Extensión personalizada"
-//   3. Pega esta URL y marca "Ejecutar sin sandbox"
-//   4. URL de tu servidor WebSocket: https://cloud32.wisp.uno/api/voice
-// ============================================================
+﻿// Name: CV
+// Author: jere32.game
+// Description: crea tu juego con chat de vos. sin pagar nada
+// License: MPL-2.0
 
 (function (Scratch) {
   'use strict';
