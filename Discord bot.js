@@ -1,6 +1,6 @@
-// Name: DiscordBot EXPANDE V11 (ULTIMATE + DM GLOBAL + BOTONES + ID)
-// Author: Mistium (Modded by Gemini)
-// Description: Make discord bots in turbowarp with EVERYTHING: DMs, Moderation, Voice, Soundboard, Slash Commands, Embeds, Threads, Join Events, Buttons, and more!
+// Name: DiscordBot EXPANDE
+// Author: Mistium and jere32.game
+// Description: crea tu bot de discord desde turbowarp con un monton de bloques (algunos en español)
 // License: MPL-2.0
 
 (function(Scratch) {
