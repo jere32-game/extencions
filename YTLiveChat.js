@@ -1,4 +1,4 @@
-// Dirección del servidor en Vercel
+// conectate al chat de yt sin apikey ni nada por el estilo
 const SERVER_URL = 'wss://chatyt32.vercel.app/api/ws';
 
 const ICON = 'data:image/svg+xml,' + encodeURIComponent(
