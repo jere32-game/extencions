@@ -1,4 +1,4 @@
-// Name: Sprite Skin Shaders Pro v7.2 Lock
+// Name: UltraShader
 // ID: spriteSkinShadersProV6HD
 // Description: colocale shader a tu disfras sin que valla a 10 fps
 // License: MIT
