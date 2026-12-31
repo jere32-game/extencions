@@ -1,4 +1,7 @@
-// conectate al chat de yt sin apikey ni nada por el estilo
+// Name: Chatytlive
+// ID: Yt chat
+// Description: conectate al chat de yt sin apikey ni nada por el estilo
+// License: MIT
 const SERVER_URL = 'wss://chatyt32.vercel.app/api/ws';
 
 const ICON = 'data:image/svg+xml,' + encodeURIComponent(
