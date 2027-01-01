@@ -1,7 +1,8 @@
-// Cloud32 TurboWarp Extension v8.7
-// - Cámara instantánea en clones: el cambio de camX/camY se aplica sin lag para evitar desfasajes con paredes
-// - Caché rápido de variables de Scratch para cámara y jugador
-// - Permite elegir en qué objeto (sprite) se crean los clones remotos para optimizar rendimiento
+// Name: cloud32
+// Author: jere32.game
+// Description: basicamente es cloudlink pero si fuera aun mas fluido
+// License: MPL-2.0
+
 (function(Scratch) {
   'use strict';
 
