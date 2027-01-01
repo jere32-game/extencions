@@ -1,15 +1,8 @@
-// =====================================================================
-//  Colaboración de Proyectos  ·  extensión para TurboWarp (UNSANDBOXED)
-//
-//  - Sin bloques: todo se maneja desde la pestaña «Colaborar» (junto a Sonidos).
-//  - Salas: crear, unirse (lista pública o código) y salir (sin reiniciar la página).
-//  - Anfitrión = autoridad. Guarda y ordena todos los cambios de todos, y
-//    puede recargar el proyecto a quien tenga lag o se reconecte.
-//  - Cursores con nombre, avisos de entrada/salida, chat y registro de actividad.
-//  - Red: protocolo de Cloud32 (mensajes "gmsg" difundidos). Las salas se
-//    resuelven en el cliente porque ese servidor no tiene salas.
-//  - Archivos pesados (imágenes, sonidos, project.json) → YeetYourFiles (YYF).
-// =====================================================================
+// Name: collab-projects
+// Author: jere32.game
+// Description: usa el editor junto a tus amigos como miswarp (aun en beta)
+// License: MPL-2.0
+
 (function (Scratch) {
   'use strict';
 
